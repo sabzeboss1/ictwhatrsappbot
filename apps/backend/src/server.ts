@@ -173,6 +173,47 @@ async function bootstrap() {
       if (corrupted.count > 0) {
         console.log(`✓ [Startup] Nettoyage de ${corrupted.count} lead(s) avec numéro corrompu (+000...)`);
       }
+
+      // 10. Recalibrage automatique des prospects froids de la nouvelle campagne mis à 20/100 sans produit identifié
+      const fixedCold = await prisma.lead.updateMany({
+        where: {
+          qualificationScore: 20,
+          recommendedOffer: null,
+          participantsCount: null,
+          preferredDate: null,
+          budget: null,
+          isB2B: false,
+          isVip: false,
+          isClient: false,
+        },
+        data: {
+          qualificationScore: 10,
+          productIdentified: false,
+          customRequest: false,
+          leadStatus: 'Prospect froid',
+          nextStep: 'Nurturing',
+        },
+      });
+      if (fixedCold.count > 0) {
+        console.log(
+          `✓ [Startup] ${fixedCold.count} prospect(s) froid(s) sans produit identifié recalibré(s) de 20/100 à 10/100 (Nurturing).`
+        );
+      }
+
+      // Corriger aussi les prospects froids (score <= 25) qui avaient "Conseiller humain" par erreur à cause du mot "sur mesure" dans le menu
+      await prisma.lead.updateMany({
+        where: {
+          qualificationScore: { lte: 25 },
+          nextStep: 'Conseiller humain',
+          isB2B: false,
+          isVip: false,
+          isClient: false,
+        },
+        data: {
+          customRequest: false,
+          nextStep: 'Nurturing',
+        },
+      });
     } catch {
       // Ignorer si la table n'est pas encore prête
     }

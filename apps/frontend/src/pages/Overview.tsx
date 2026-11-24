@@ -15,6 +15,9 @@ import {
   BellRing,
   Coins,
   Calendar,
+  BadgeCheck,
+  Award,
+  UserCheck,
 } from 'lucide-react';
 import {
   BarChart,
@@ -26,25 +29,45 @@ import {
   Cell,
 } from 'recharts';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth-context';
 import { getSocket } from '../lib/socket';
 import { getLeadDisplayName } from '../lib/lead-utils';
 
 export const Overview: React.FC = () => {
   const queryClient = useQueryClient();
+  const { user, isAdmin } = useAuth();
+  const [selectedCloserId, setSelectedCloserId] = useState<string>('');
 
   const { data: stats, isLoading: loadingStats } = useQuery({
-    queryKey: ['stats-overview'],
+    queryKey: ['stats-overview', isAdmin ? selectedCloserId : user?.id],
     queryFn: async () => {
-      const res = await api.get('/api/stats/overview');
+      const res = await api.get('/api/stats/overview', {
+        params: {
+          closerId: isAdmin && selectedCloserId ? selectedCloserId : undefined,
+        },
+      });
+      return res.data;
+    },
+    refetchInterval: 15000,
+  });
+
+  const { data: closersPerf } = useQuery({
+    queryKey: ['stats-closers-full'],
+    queryFn: async () => {
+      const res = await api.get('/api/stats/closers');
       return res.data;
     },
     refetchInterval: 15000,
   });
 
   const { data: funnel, isLoading: loadingFunnel } = useQuery({
-    queryKey: ['stats-funnel'],
+    queryKey: ['stats-funnel', isAdmin ? selectedCloserId : user?.id],
     queryFn: async () => {
-      const res = await api.get('/api/stats/funnel');
+      const res = await api.get('/api/stats/funnel', {
+        params: {
+          closerId: isAdmin && selectedCloserId ? selectedCloserId : undefined,
+        },
+      });
       return res.data;
     },
   });
@@ -55,6 +78,8 @@ export const Overview: React.FC = () => {
     const handleUpdate = () => {
       queryClient.invalidateQueries({ queryKey: ['stats-overview'] });
       queryClient.invalidateQueries({ queryKey: ['stats-funnel'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers-full'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
     };
 
     socket.on('lead:updated', handleUpdate);
@@ -74,16 +99,32 @@ export const Overview: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight flex items-center gap-2.5">
-            <span>Tableau de Bord Commercial</span>
+            <span>{isAdmin ? 'Tableau de Bord Commercial & Closers' : `Espace Closer — ${user?.name}`}</span>
             <span className="bg-emerald-500/20 text-emerald-400 text-xs px-2.5 py-1 rounded-full border border-emerald-500/30">
               Live IA
             </span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Performances du bot WhatsApp ICT, qualification automatique et entonnoir de conversion.
+            {isAdmin
+              ? 'Suivi en temps réel des ventes, du chiffre d’affaires réalisé et des commissions de l’équipe commerciale.'
+              : 'Suivi en temps réel de votre portefeuille de prospects attribués, de vos ventes conclues et de vos commissions acquises.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          {isAdmin && closersPerf?.closers?.length > 0 && (
+            <select
+              value={selectedCloserId}
+              onChange={(e) => setSelectedCloserId(e.target.value)}
+              className="bg-slate-900 border border-emerald-500/40 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+            >
+              <option value="">Vue Globale (Tous les Closers)</option>
+              {closersPerf.closers.map((c: any) => (
+                <option key={c.closer.id} value={c.closer.id}>
+                  Vue Closer : {c.closer.name}
+                </option>
+              ))}
+            </select>
+          )}
           <Link
             to="/followups"
             className="flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold px-3.5 py-2.5 rounded-xl border border-slate-700 transition-all text-xs"
@@ -108,7 +149,191 @@ export const Overview: React.FC = () => {
         </div>
       </div>
 
-      {/* Cartes de synthèse KPI (Section 8.1) */}
+      {/* ═══════════════════════════════════════════════════════════════════════════ */}
+      {/* MODULE KPIs CLOSING & COMMISSIONS EN TEMPS RÉEL (5 Indicateurs Clés)        */}
+      {/* ═══════════════════════════════════════════════════════════════════════════ */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        {/* 1. Nombre total de prospects reçus / attribués */}
+        <div className="glass-card rounded-2xl p-5 border border-slate-800 hover:border-slate-700 transition-all">
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                {isAdmin && !selectedCloserId ? 'Prospects Reçus' : 'Prospects Attribués'}
+              </p>
+              <p className="text-3xl font-black text-white mt-2">
+                {loadingStats ? '...' : stats?.totalLeads || 0}
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-slate-800 text-emerald-400 flex items-center justify-center">
+              <Users className="w-5 h-5" />
+            </div>
+          </div>
+          <p className="text-xs text-slate-400 mt-3">
+            {stats?.byStatus?.hot || 0} chaud(s) • {stats?.byStatus?.qualified || 0} qualifié(s)
+          </p>
+        </div>
+
+        {/* 2. Nombre de ventes conclues (clients convertis) */}
+        <div className="glass-card rounded-2xl p-5 border border-emerald-500/30 hover:border-emerald-500/50 transition-all">
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">Ventes Conclues</p>
+              <p className="text-3xl font-black text-white mt-2">
+                {loadingStats ? '...' : stats?.convertedClientsCount || 0}
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+              <BadgeCheck className="w-5 h-5" />
+            </div>
+          </div>
+          <p className="text-xs text-emerald-300/80 mt-3">Clients officiellement convertis</p>
+        </div>
+
+        {/* 3. Taux de conversion */}
+        <div className="glass-card rounded-2xl p-5 border border-indigo-500/30 hover:border-indigo-500/50 transition-all">
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-[11px] font-bold text-indigo-400 uppercase tracking-wider">Taux de Conversion</p>
+              <p className="text-3xl font-black text-white mt-2">
+                {loadingStats ? '...' : `${stats?.conversionRate || 0}%`}
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center">
+              <TrendingUp className="w-5 h-5" />
+            </div>
+          </div>
+          <p className="text-xs text-slate-400 mt-3">
+            {stats?.convertedClientsCount || 0} vente(s) sur {stats?.totalLeads || 0} prospect(s)
+          </p>
+        </div>
+
+        {/* 4. Cumul du chiffre d'affaires généré (Montant réalisé vs Montant estimé) */}
+        <div className="glass-card rounded-2xl p-5 border border-amber-500/30 hover:border-amber-500/50 transition-all">
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-[11px] font-bold text-amber-400 uppercase tracking-wider">CA Réalisé (Encaissé)</p>
+              <p className="text-xl font-black text-white mt-2">
+                {loadingStats ? '...' : `${(stats?.realizedRevenueFcfa || 0).toLocaleString('fr-FR')} FCFA`}
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center">
+              <Coins className="w-5 h-5" />
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-400 mt-3">
+            vs Estimé : <strong className="text-slate-200">{(stats?.estimatedPipelineFcfa || 0).toLocaleString('fr-FR')} FCFA</strong>
+          </p>
+        </div>
+
+        {/* 5. Cumul total des commissions acquises */}
+        <div className="glass-card rounded-2xl p-5 border border-purple-500/40 bg-purple-500/5 hover:border-purple-500/60 transition-all">
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-[11px] font-bold text-purple-300 uppercase tracking-wider">
+                Commissions Acquises
+              </p>
+              <p className="text-xl font-black text-purple-200 mt-2">
+                {loadingStats ? '...' : `${(stats?.totalCommissionFcfa || 0).toLocaleString('fr-FR')} FCFA`}
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center">
+              <Award className="w-5 h-5" />
+            </div>
+          </div>
+          <p className="text-[11px] text-purple-300/80 mt-3">
+            Taux appliqué : <strong>{stats?.defaultCommissionRate ?? 5}%</strong> sur ventes validées
+          </p>
+        </div>
+      </div>
+
+      {/* Tableau de performance en temps réel par Closer (Vue Globale Administrateur) */}
+      {isAdmin && closersPerf?.closers?.length > 0 && (
+        <div className="glass-panel rounded-2xl p-6 border border-slate-800 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-emerald-400" />
+                <span>Performances & Commissions par Closer ({closersPerf.closers.length} profil(s))</span>
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Suivi individuel en temps réel du portefeuille attribué, des conversions en clients, du chiffre d'affaires validé et des commissions.
+              </p>
+            </div>
+            <Link
+              to="/settings"
+              className="text-xs font-bold text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2 rounded-xl"
+            >
+              Paramétrer taux ({closersPerf?.config?.defaultCommissionRate ?? 5}%) & Closers →
+            </Link>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-900/80 border-b border-slate-800 text-slate-400 font-semibold uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="py-3 px-3">Closer</th>
+                  <th className="py-3 px-3">Prospects attribués</th>
+                  <th className="py-3 px-3">Ventes conclues</th>
+                  <th className="py-3 px-3">Taux de conversion</th>
+                  <th className="py-3 px-3">CA Estimé (Pipeline)</th>
+                  <th className="py-3 px-3">CA Réalisé (Encaissé)</th>
+                  <th className="py-3 px-3">Commission acquise</th>
+                  <th className="py-3 px-3 text-right">Portefeuille</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 text-slate-200">
+                {closersPerf.closers.map((row: any) => (
+                  <tr key={row.closer.id} className="hover:bg-slate-800/40 transition-colors">
+                    <td className="py-3 px-3">
+                      <div className="font-bold text-white flex items-center gap-2">
+                        <span>{row.closer.name}</span>
+                        {!row.closer.isActive && (
+                          <span className="text-[10px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">
+                            Pause
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400">{row.closer.email}</div>
+                    </td>
+                    <td className="py-3 px-3 font-bold text-white">{row.totalProspects}</td>
+                    <td className="py-3 px-3">
+                      <span className="inline-flex items-center gap-1 font-extrabold text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-500/20">
+                        <BadgeCheck className="w-3.5 h-3.5" />
+                        {row.salesCount} client{row.salesCount > 1 ? 's' : ''}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3">
+                      <span className="font-extrabold text-indigo-300">{row.conversionRate}%</span>
+                    </td>
+                    <td className="py-3 px-3 text-slate-300">
+                      {row.estimatedRevenueFcfa.toLocaleString('fr-FR')} FCFA
+                    </td>
+                    <td className="py-3 px-3 font-extrabold text-amber-300">
+                      {row.realizedRevenueFcfa.toLocaleString('fr-FR')} FCFA
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="font-black text-purple-300">
+                        {row.totalCommissionFcfa.toLocaleString('fr-FR')} FCFA
+                      </div>
+                      <div className="text-[10px] text-slate-500">Taux : {row.closer.commissionRate}%</div>
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <Link
+                        to={`/leads?closerId=${row.closer.id}`}
+                        className="text-emerald-400 hover:text-emerald-300 font-bold text-xs"
+                      >
+                        Voir ses leads →
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Cartes de synthèse Qualification IA (Section 8.1) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {/* Total & Chauds */}
         <div className="glass-card rounded-2xl p-5 border border-rose-500/30 relative overflow-hidden group hover:border-rose-500/50 transition-all">

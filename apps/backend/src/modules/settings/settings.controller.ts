@@ -5,6 +5,7 @@ import path from 'path';
 import { authenticate, requireRole } from '../../plugins/auth.js';
 import { agentService } from '../agent/agent.service.js';
 import { hubspotPipelineService, PIPELINE_ID, ETAPES } from '../hubspot/hubspot.pipeline.js';
+import { closingService } from '../leads/closing.service.js';
 import { env } from '../../config/env.js';
 import { prisma } from '../../plugins/prisma.js';
 
@@ -39,9 +40,35 @@ function tryUpdateDotEnvFile(updates: Record<string, string>): void {
 }
 
 export async function settingsRoutes(fastify: FastifyInstance) {
+  // Lecture du taux de commission global et config closing (accessible aux closers et admins)
+  fastify.get('/api/settings/closing', { preHandler: [authenticate] }, async (_request: FastifyRequest, reply: FastifyReply) => {
+    const config = await closingService.getClosingConfig();
+    return reply.send(config);
+  });
+
   fastify.register(async (adminRoutes) => {
     adminRoutes.addHook('preHandler', authenticate);
     adminRoutes.addHook('preHandler', requireRole(['admin']));
+
+    // Mise à jour du taux de commission global et des règles d'attribution automatique des closers
+    adminRoutes.put('/api/settings/closing', async (request: FastifyRequest, reply: FastifyReply) => {
+      const body = (request.body as any) || {};
+      const updated = await closingService.saveClosingConfig(
+        {
+          defaultCommissionRate:
+            body.defaultCommissionRate !== undefined ? Number(body.defaultCommissionRate) : undefined,
+          autoAssignEnabled: typeof body.autoAssignEnabled === 'boolean' ? body.autoAssignEnabled : undefined,
+          assignmentMode: body.assignmentMode,
+          recalculateExistingCommissions: Boolean(body.recalculateExistingCommissions),
+        },
+        request.user?.userId
+      );
+      return reply.send({
+        success: true,
+        message: 'Paramètres de commissions et d’attribution mis à jour.',
+        config: updated,
+      });
+    });
 
     // Affichage du prompt système actif
     adminRoutes.get('/api/settings/prompt', async (request: FastifyRequest, reply: FastifyReply) => {

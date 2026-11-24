@@ -7,6 +7,7 @@ import { enqueueHubspotSync } from '../../queues/message.queue.js';
 import { isValidPhoneNumber } from '../hubspot/hubspot.service.js';
 import { emitLeadAlert, emitLeadUpdated, emitNewMessage } from '../../plugins/socketio.js';
 import { catalogService } from '../catalog/catalog.service.js';
+import { closingService } from '../leads/closing.service.js';
 
 export class WhatsAppService {
   /**
@@ -368,6 +369,12 @@ export class WhatsAppService {
           interactionLevel: 'dialogue_actif',
         },
       });
+
+      // Attribution automatique à tour de rôle (Round-Robin) à un closer actif dès la création du lead
+      const autoAssignedId = await closingService.assignNextCloserToLead(lead.id, campaign);
+      if (autoAssignedId) {
+        lead.assignedAgentId = autoAssignedId;
+      }
     } else {
       // Si le lead n'avait pas de vrai numéro et que l'utilisateur le fournit dans son message
       const detectedPhone = this.extractPhoneNumberFromText(text);
@@ -693,16 +700,68 @@ export class WhatsAppService {
       existingLeadData: leadContextForAI,
     });
 
+    // Nettoyage de sécurité: si le nombre de participants en base était anormal (ex: 600 issu du bug budget), le corriger
+    // Également, ne jamais inventer participants_count = 1 sur un tout premier message générique ("Bonjour ! Puis-je en savoir plus...")
+    const isGenericFirstGreeting =
+      history.length === 0 &&
+      !/\b(\d+|seul|solo|couple|famille|groupe|personnes?|pers|pax|enfants?|adultes?)\b/i.test(inboundText);
+
+    const rawParticipants = isGenericFirstGreeting ? null : aiOutput.participants_count;
+    const cleanParticipants =
+      rawParticipants !== undefined && rawParticipants !== null
+        ? rawParticipants
+        : leadContextForAI.participantsCount && leadContextForAI.participantsCount < 150
+          ? leadContextForAI.participantsCount
+          : null;
+
+    aiOutput.participants_count = cleanParticipants;
+
+    // Règle métier ICT :
+    // - Tant que le prospect n'a PAS donné au moins le nom du produit/offre qui l'intéresse (ni date, ni participants, ni budget),
+    //   il reste à 10/100 (10% - Prospect froid en Nurturing), JAMAIS 20%.
+    // - Dès qu'il donne au moins le nom du produit/offre qui l'intéresse, il passe à 20/100 (20%) minimum.
+    const effectiveRecommendedOffer =
+      (aiOutput.recommended_offer && aiOutput.recommended_offer.trim()) ||
+      (leadContextForAI.recommendedOffer && leadContextForAI.recommendedOffer.trim()) ||
+      null;
+    const hasIdentifiedProduct = Boolean(effectiveRecommendedOffer);
+    const hasQualificationDetails = Boolean(
+      cleanParticipants ||
+        aiOutput.preferred_date ||
+        leadContextForAI.preferredDate ||
+        aiOutput.budget ||
+        leadContextForAI.budget ||
+        aiOutput.is_b2b ||
+        aiOutput.is_vip
+    );
+
+    if (!hasIdentifiedProduct && !hasQualificationDetails) {
+      // Prospect 100% froid qui n'a pas encore choisi d'offre -> Score strict 10/100 (Nurturing)
+      aiOutput.product_identified = false;
+      aiOutput.recommended_offer = null;
+      aiOutput.customer_type = 'Inconnu';
+      aiOutput.interaction_level = 'repond_peu';
+      aiOutput.purchase_intent = 'information';
+      aiOutput.custom_request = false;
+    } else if (hasIdentifiedProduct) {
+      // Le prospect a donné au moins le nom du produit qui l'intéresse -> Score minimum 20/100
+      aiOutput.product_identified = true;
+      aiOutput.recommended_offer = effectiveRecommendedOffer;
+      if (!aiOutput.customer_type || aiOutput.customer_type === 'Inconnu') {
+        aiOutput.customer_type = 'Particulier';
+      }
+      if (aiOutput.interaction_level === 'repond_peu') {
+        aiOutput.interaction_level = 'dialogue_actif';
+      }
+      // Éviter qu'un prospect froid à 20% qui choisit simplement "Découvrir le Cameroun : séjours et circuits sur mesure"
+      // ne soit routé prématurément en "Conseiller humain" avant d'avoir donné ses dates/participants
+      if (!hasQualificationDetails && !aiOutput.is_b2b && !aiOutput.is_vip) {
+        aiOutput.custom_request = false;
+      }
+    }
+
     // Calcul du score et du routage selon la logique n8n d'origine
     const scoreResult = computeScore(aiOutput);
-
-    // Nettoyage de sécurité: si le nombre de participants en base était anormal (ex: 600 issu du bug budget), le corriger
-    const cleanParticipants =
-      aiOutput.participants_count !== undefined && aiOutput.participants_count !== null
-        ? aiOutput.participants_count
-        : lead.participantsCount && lead.participantsCount < 150
-          ? lead.participantsCount
-          : null;
 
     // Détection d'un vrai numéro de téléphone (soit extrait par l'IA, soit par regex dans le texte)
     let extractedPhone: string | null = null;
@@ -751,6 +810,17 @@ export class WhatsAppService {
         whatsappLid: lead.phone.includes('@lid') ? lead.phone : lead.whatsappLid,
       },
     });
+
+    // Si le prospect n'était pas encore attribué à un closer, l'attribuer automatiquement (avec l'offre identifiée comme critère)
+    if (!updatedLead.assignedAgentId) {
+      const assignedId = await closingService.assignNextCloserToLead(
+        updatedLead.id,
+        updatedLead.recommendedOffer || updatedLead.campaign
+      );
+      if (assignedId) {
+        updatedLead.assignedAgentId = assignedId;
+      }
+    }
 
     // Sauvegarde du message de réponse sortant
     const outboundMessage = await prisma.message.create({

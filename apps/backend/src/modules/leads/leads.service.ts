@@ -10,6 +10,8 @@ export interface LeadFilters {
   stage?: string;
   search?: string;
   assignedAgentId?: string;
+  unassignedOnly?: boolean;
+  clientStatus?: string; // 'client' | 'prospect'
   offer?: string;
   from?: string;
   to?: string;
@@ -17,7 +19,16 @@ export interface LeadFilters {
   ids?: string[];
 }
 
-const SORTABLE_FIELDS = ['updatedAt', 'createdAt', 'qualificationScore', 'estimatedAmount', 'participantsCount', 'lastInboundAt'];
+const SORTABLE_FIELDS = [
+  'updatedAt',
+  'createdAt',
+  'qualificationScore',
+  'estimatedAmount',
+  'closedAmount',
+  'commissionAmount',
+  'participantsCount',
+  'lastInboundAt',
+];
 
 export class LeadsService {
   public buildWhere(params: LeadFilters) {
@@ -27,8 +38,45 @@ export class LeadsService {
     if (params.ids && params.ids.length) where.id = { in: params.ids };
     if (params.status) where.leadStatus = params.status;
     if (params.stage) where.conversationStage = params.stage;
-    if (params.assignedAgentId) where.assignedAgentId = params.assignedAgentId;
-    if (params.offer) where.recommendedOffer = { contains: params.offer, mode: 'insensitive' };
+    if (params.unassignedOnly) {
+      where.assignedAgentId = null;
+    } else if (params.assignedAgentId) {
+      where.assignedAgentId = params.assignedAgentId;
+    }
+
+    if (params.clientStatus === 'client') {
+      and.push({
+        OR: [
+          { isClient: true },
+          { conversationStage: 'CUSTOMER' },
+          { leadStatus: 'Client converti' },
+        ],
+      });
+    } else if (params.clientStatus === 'prospect') {
+      where.isClient = false;
+    }
+
+    if (params.offer) {
+      const o = params.offer.trim();
+      const upper = o.toUpperCase();
+      if (upper === 'ILE_EDING' || upper.includes('EDING')) {
+        and.push({
+          OR: [
+            { recommendedOffer: { contains: 'Eding', mode: 'insensitive' } },
+            { recommendedOffer: { contains: 'ILE_EDING', mode: 'insensitive' } },
+            { need: { contains: 'Eding', mode: 'insensitive' } },
+            { campaign: { contains: 'Eding', mode: 'insensitive' } },
+          ],
+        });
+      } else {
+        and.push({
+          OR: [
+            { recommendedOffer: { contains: o, mode: 'insensitive' } },
+            { need: { contains: o, mode: 'insensitive' } },
+          ],
+        });
+      }
+    }
 
     if (params.from || params.to) {
       const range: any = {};
@@ -83,7 +131,7 @@ export class LeadsService {
     const where = this.buildWhere(params);
     const sortField = params.sort && SORTABLE_FIELDS.includes(params.sort) ? params.sort : 'updatedAt';
     const sortOrder = params.order === 'asc' ? 'asc' : 'desc';
-    const orderBy: any = ['estimatedAmount', 'participantsCount', 'lastInboundAt'].includes(sortField)
+    const orderBy: any = ['estimatedAmount', 'closedAmount', 'commissionAmount', 'participantsCount', 'lastInboundAt'].includes(sortField)
       ? [{ [sortField]: { sort: sortOrder, nulls: 'last' } }, { updatedAt: 'desc' }]
       : { [sortField]: sortOrder };
 
@@ -226,6 +274,9 @@ export class LeadsService {
       recommendedOffer?: string | null;
       quotedPrice?: string | null;
       estimatedAmount?: number | null;
+      closedAmount?: number | null;
+      isClient?: boolean;
+      paymentReference?: string | null;
       participantsCount?: number | null;
       preferredDate?: string | null;
       budget?: string | null;
@@ -238,6 +289,9 @@ export class LeadsService {
     const cleanData: any = { ...data };
     if (cleanData.estimatedAmount !== undefined && cleanData.estimatedAmount !== null) {
       cleanData.estimatedAmount = Number(cleanData.estimatedAmount) || null;
+    }
+    if (cleanData.closedAmount !== undefined && cleanData.closedAmount !== null) {
+      cleanData.closedAmount = Number(cleanData.closedAmount) || null;
     }
     if (cleanData.participantsCount !== undefined && cleanData.participantsCount !== null) {
       cleanData.participantsCount = Number(cleanData.participantsCount) || null;

@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { authenticate } from '../../plugins/auth.js';
+import { authenticate, requireRole } from '../../plugins/auth.js';
 import { leadsService } from './leads.service.js';
+import { closingService } from './closing.service.js';
 import { buildCsv, buildXlsx } from './leads.export.js';
 import { prisma } from '../../plugins/prisma.js';
 import { hubspotPipelineService } from '../hubspot/hubspot.pipeline.js';
@@ -9,14 +10,24 @@ export async function leadsRoutes(fastify: FastifyInstance) {
   fastify.register(async (protectedRoutes) => {
     protectedRoutes.addHook('preHandler', authenticate);
 
-    // Liste paginée et filtrable des leads
+    // Liste paginée et filtrable des leads (visibilité restreinte au portefeuille pour un closer)
     protectedRoutes.get('/api/leads', async (request: FastifyRequest, reply: FastifyReply) => {
-      const query: any = request.query;
+      const query: any = request.query || {};
+      const isCloser = request.user?.role !== 'admin';
+      const assignedAgentId = isCloser
+        ? request.user?.userId
+        : query.assignedAgentId && query.assignedAgentId !== 'unassigned'
+        ? query.assignedAgentId
+        : undefined;
+      const unassignedOnly = !isCloser && query.assignedAgentId === 'unassigned';
+
       const result = await leadsService.getLeads({
         status: query.status,
         stage: query.stage,
         search: query.search,
-        assignedAgentId: query.assignedAgentId,
+        assignedAgentId,
+        unassignedOnly,
+        clientStatus: query.clientStatus,
         offer: query.offer,
         from: query.from,
         to: query.to,
@@ -33,6 +44,14 @@ export async function leadsRoutes(fastify: FastifyInstance) {
     protectedRoutes.get('/api/leads/export', async (request: FastifyRequest, reply: FastifyReply) => {
       const query: any = request.query || {};
       const format = String(query.format || 'xlsx').toLowerCase() === 'csv' ? 'csv' : 'xlsx';
+      const isCloser = request.user?.role !== 'admin';
+      const assignedAgentId = isCloser
+        ? request.user?.userId
+        : query.assignedAgentId && query.assignedAgentId !== 'unassigned'
+        ? query.assignedAgentId
+        : undefined;
+      const unassignedOnly = !isCloser && query.assignedAgentId === 'unassigned';
+
       const ids = query.ids
         ? String(query.ids)
           .split(',')
@@ -44,7 +63,9 @@ export async function leadsRoutes(fastify: FastifyInstance) {
         status: query.status,
         stage: query.stage,
         search: query.search,
-        assignedAgentId: query.assignedAgentId,
+        assignedAgentId,
+        unassignedOnly,
+        clientStatus: query.clientStatus,
         offer: query.offer,
         from: query.from,
         to: query.to,
@@ -94,14 +115,124 @@ export async function leadsRoutes(fastify: FastifyInstance) {
       return reply.send(buf);
     });
 
-    // Détail d'un lead avec messages
+    // Détail d'un lead avec messages (vérifie le portefeuille si closer)
     protectedRoutes.get('/api/leads/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const lead = await leadsService.getLeadById(request.params.id);
       if (!lead) {
         return reply.status(404).send({ error: 'Lead non trouvé' });
       }
+      if (request.user?.role !== 'admin' && lead.assignedAgentId && lead.assignedAgentId !== request.user?.userId) {
+        return reply.status(403).send({ error: 'Ce prospect est attribué à un autre closer.' });
+      }
       return reply.send(lead);
     });
+
+    // Conversion officielle de « Prospect » à « Client » avec validation du montant réellement encaissé et calcul de commission
+    protectedRoutes.post(
+      '/api/leads/:id/convert-client',
+      async (
+        request: FastifyRequest<{
+          Params: { id: string };
+          Body: {
+            closedAmount?: number | string | null;
+            commissionRate?: number | string | null;
+            assignedAgentId?: string | null;
+            paymentReference?: string | null;
+            closingNotes?: string | null;
+            recommendedOffer?: string | null;
+          };
+        }>,
+        reply: FastifyReply
+      ) => {
+        const lead = await prisma.lead.findUnique({ where: { id: request.params.id } });
+        if (!lead) {
+          return reply.status(404).send({ error: 'Prospect introuvable' });
+        }
+        if (request.user?.role !== 'admin' && lead.assignedAgentId && lead.assignedAgentId !== request.user?.userId) {
+          return reply.status(403).send({ error: 'Ce prospect appartient au portefeuille d’un autre closer.' });
+        }
+
+        const body = (request.body as any) || {};
+        const parsedAmount =
+          body.closedAmount !== undefined && body.closedAmount !== null && String(body.closedAmount).trim() !== ''
+            ? Number(String(body.closedAmount).replace(/[^\d.-]/g, ''))
+            : undefined;
+        const parsedRate =
+          request.user?.role === 'admin' &&
+          body.commissionRate !== undefined &&
+          body.commissionRate !== null &&
+          String(body.commissionRate).trim() !== ''
+            ? Number(body.commissionRate)
+            : undefined;
+
+        const converted = await closingService.convertLeadToClient({
+          leadId: request.params.id,
+          closedAmount: parsedAmount,
+          commissionRate: parsedRate,
+          assignedAgentId: request.user?.role === 'admin' ? body.assignedAgentId : undefined,
+          paymentReference: body.paymentReference,
+          closingNotes: body.closingNotes,
+          recommendedOffer: body.recommendedOffer,
+          actorId: request.user?.userId,
+          actorRole: request.user?.role,
+        });
+
+        return reply.send(converted);
+      }
+    );
+
+    // Annuler la conversion Client -> Prospect
+    protectedRoutes.post(
+      '/api/leads/:id/revert-prospect',
+      async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+        const lead = await prisma.lead.findUnique({ where: { id: request.params.id } });
+        if (!lead) {
+          return reply.status(404).send({ error: 'Prospect introuvable' });
+        }
+        if (request.user?.role !== 'admin' && lead.assignedAgentId && lead.assignedAgentId !== request.user?.userId) {
+          return reply.status(403).send({ error: 'Action non autorisée sur ce portefeuille.' });
+        }
+        const reverted = await closingService.revertClientToProspect(request.params.id, request.user?.userId);
+        return reply.send(reverted);
+      }
+    );
+
+    // Attribution groupée de prospects à un closer (Admin uniquement)
+    protectedRoutes.post(
+      '/api/leads/bulk-assign',
+      { preHandler: [requireRole(['admin'])] },
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        const { leadIds, assignedAgentId } = (request.body as any) || {};
+        if (!Array.isArray(leadIds) || leadIds.length === 0) {
+          return reply.status(400).send({ error: 'Veuillez sélectionner au moins un prospect.' });
+        }
+        const res = await prisma.lead.updateMany({
+          where: { id: { in: leadIds } },
+          data: { assignedAgentId: assignedAgentId || null },
+        });
+        await prisma.auditLog
+          .create({
+            data: {
+              actorId: request.user?.userId || 'admin',
+              action: 'leads.bulk_assigned',
+              entityId: assignedAgentId || 'unassigned',
+              metadata: { count: res.count, leadIds },
+            },
+          })
+          .catch(() => undefined);
+        return reply.send({ updated: res.count, assignedAgentId: assignedAgentId || null });
+      }
+    );
+
+    // Répartition automatique à tour de rôle des prospects non attribués (Admin uniquement)
+    protectedRoutes.post(
+      '/api/leads/distribute-round-robin',
+      { preHandler: [requireRole(['admin'])] },
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        const result = await closingService.distributeUnassignedLeads(request.user?.userId);
+        return reply.send(result);
+      }
+    );
 
     // Mise à jour d'un lead (statut, assignation, nextStep, bascule IA, coordonnées, critères de closing, notes)
     protectedRoutes.patch('/api/leads/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {

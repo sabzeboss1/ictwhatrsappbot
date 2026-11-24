@@ -6,9 +6,13 @@ export async function conversationsRoutes(fastify: FastifyInstance) {
   fastify.register(async (protectedRoutes) => {
     protectedRoutes.addHook('preHandler', authenticate);
 
-    // Liste des conversations avec dernier message et état
+    // Liste des conversations avec dernier message et état (filtrée par portefeuille si closer)
     protectedRoutes.get('/api/conversations', async (request: FastifyRequest, reply: FastifyReply) => {
+      const isCloser = request.user?.role !== 'admin';
+      const where: any = isCloser ? { assignedAgentId: request.user?.userId } : {};
+
       const leadsWithLastMessage = await prisma.lead.findMany({
+        where,
         orderBy: { updatedAt: 'desc' },
         include: {
           messages: {

@@ -51,6 +51,10 @@ export async function authRoutes(fastify: FastifyInstance) {
         email: true,
         name: true,
         role: true,
+        isActive: true,
+        customCommissionRate: true,
+        specialtyOffers: true,
+        lastAssignedAt: true,
         createdAt: true,
       },
     });
@@ -62,18 +66,40 @@ export async function authRoutes(fastify: FastifyInstance) {
     return reply.send({ user });
   });
 
+  // Liste légère des closers (accessible aux agents et admins pour affichage dans les filtres et fiches)
+  fastify.get('/api/closers/list', { preHandler: [authenticate] }, async (_request: FastifyRequest, reply: FastifyReply) => {
+    const closers = await prisma.user.findMany({
+      where: { role: 'agent' },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        isActive: true,
+        customCommissionRate: true,
+        specialtyOffers: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    return reply.send(closers);
+  });
+
   // Gestion des agents/utilisateurs (Admin uniquement)
   fastify.register(async (adminRoutes) => {
     adminRoutes.addHook('preHandler', authenticate);
     adminRoutes.addHook('preHandler', requireRole(['admin']));
 
-    adminRoutes.get('/api/users', async (request: FastifyRequest, reply: FastifyReply) => {
+    adminRoutes.get('/api/users', async (_request: FastifyRequest, reply: FastifyReply) => {
       const users = await prisma.user.findMany({
         select: {
           id: true,
           email: true,
           name: true,
           role: true,
+          isActive: true,
+          customCommissionRate: true,
+          specialtyOffers: true,
+          lastAssignedAt: true,
           createdAt: true,
           _count: {
             select: { leads: true },
@@ -85,7 +111,7 @@ export async function authRoutes(fastify: FastifyInstance) {
     });
 
     adminRoutes.post('/api/users', async (request: FastifyRequest, reply: FastifyReply) => {
-      const { email, name, password, role } = (request.body as any) || {};
+      const { email, name, password, role, isActive, customCommissionRate, specialtyOffers } = (request.body as any) || {};
 
       if (!email || !name || !password) {
         return reply.status(400).send({ error: 'Email, nom et mot de passe requis' });
@@ -100,23 +126,103 @@ export async function authRoutes(fastify: FastifyInstance) {
       }
 
       const passwordHash = await hashPassword(password);
+      const parsedRate =
+        customCommissionRate !== undefined && customCommissionRate !== null && String(customCommissionRate).trim() !== ''
+          ? Math.max(0, Math.min(100, Number(customCommissionRate)))
+          : null;
+      const parsedOffers = Array.isArray(specialtyOffers)
+        ? specialtyOffers.map((s) => String(s).trim()).filter(Boolean)
+        : typeof specialtyOffers === 'string' && specialtyOffers.trim()
+        ? specialtyOffers.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+
       const user = await prisma.user.create({
         data: {
           email: email.toLowerCase().trim(),
           name: name.trim(),
           passwordHash,
           role: role === 'admin' ? 'admin' : 'agent',
+          isActive: typeof isActive === 'boolean' ? isActive : true,
+          customCommissionRate: parsedRate !== null && !isNaN(parsedRate) ? parsedRate : null,
+          specialtyOffers: parsedOffers,
         },
         select: {
           id: true,
           email: true,
           name: true,
           role: true,
+          isActive: true,
+          customCommissionRate: true,
+          specialtyOffers: true,
           createdAt: true,
         },
       });
 
       return reply.status(201).send(user);
+    });
+
+    // Mise à jour d'un compte closer / administrateur (mot de passe, taux commission, offres, activation)
+    adminRoutes.patch('/api/users/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const { id } = request.params;
+      const { email, name, password, role, isActive, customCommissionRate, specialtyOffers } = (request.body as any) || {};
+
+      const existing = await prisma.user.findUnique({ where: { id } });
+      if (!existing) {
+        return reply.status(404).send({ error: 'Utilisateur introuvable' });
+      }
+
+      const updateData: any = {};
+      if (name && String(name).trim()) updateData.name = String(name).trim();
+      if (email && String(email).trim()) updateData.email = String(email).toLowerCase().trim();
+      if (role === 'admin' || role === 'agent') updateData.role = role;
+      if (typeof isActive === 'boolean') updateData.isActive = isActive;
+      if (password && String(password).trim().length >= 4) {
+        updateData.passwordHash = await hashPassword(String(password).trim());
+      }
+      if (customCommissionRate !== undefined) {
+        updateData.customCommissionRate =
+          customCommissionRate === null || String(customCommissionRate).trim() === ''
+            ? null
+            : Math.max(0, Math.min(100, Number(customCommissionRate)));
+      }
+      if (specialtyOffers !== undefined) {
+        updateData.specialtyOffers = Array.isArray(specialtyOffers)
+          ? specialtyOffers.map((s) => String(s).trim()).filter(Boolean)
+          : typeof specialtyOffers === 'string'
+          ? specialtyOffers.split(',').map((s) => s.trim()).filter(Boolean)
+          : [];
+      }
+
+      const updated = await prisma.user.update({
+        where: { id },
+        data: updateData,
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          role: true,
+          isActive: true,
+          customCommissionRate: true,
+          specialtyOffers: true,
+          createdAt: true,
+        },
+      });
+
+      return reply.send(updated);
+    });
+
+    // Suppression d'un compte closer (désassigne ses prospects sans les supprimer)
+    adminRoutes.delete('/api/users/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const { id } = request.params;
+      if (id === request.user?.userId) {
+        return reply.status(400).send({ error: 'Vous ne pouvez pas supprimer votre propre compte connecté.' });
+      }
+      await prisma.lead.updateMany({
+        where: { assignedAgentId: id },
+        data: { assignedAgentId: null },
+      });
+      await prisma.user.delete({ where: { id } });
+      return reply.send({ deleted: true, id });
     });
   });
 }

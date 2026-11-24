@@ -20,17 +20,28 @@ import {
   Send,
   PauseCircle,
   Ban,
+  BadgeCheck,
+  Award,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth-context';
 import { getLeadDisplayName, isLidAccount } from '../lib/lead-utils';
 
 export const LeadDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
+  const { isAdmin } = useAuth();
   const [updating, setUpdating] = useState(false);
   const [editingPhone, setEditingPhone] = useState(false);
   const [newPhone, setNewPhone] = useState('');
   const [savingPhone, setSavingPhone] = useState(false);
+
+  // Modale de conversion Prospect -> Client
+  const [showConvertModal, setShowConvertModal] = useState(false);
+  const [convertClosedAmount, setConvertClosedAmount] = useState('');
+  const [convertPaymentRef, setConvertPaymentRef] = useState('');
+  const [convertCloserId, setConvertCloserId] = useState('');
+  const [convertingClient, setConvertingClient] = useState(false);
 
   // Critères de closing éditables
   const [editOffer, setEditOffer] = useState('');
@@ -54,6 +65,76 @@ export const LeadDetail: React.FC = () => {
       return res.data;
     },
   });
+
+  const { data: closersList } = useQuery({
+    queryKey: ['closers-list'],
+    queryFn: async () => {
+      const res = await api.get('/api/closers/list');
+      return res.data as Array<{
+        id: string;
+        name: string;
+        email: string;
+        customCommissionRate: number | null;
+      }>;
+    },
+  });
+
+  const { data: closingConfig } = useQuery({
+    queryKey: ['settings-closing'],
+    queryFn: async () => {
+      const res = await api.get('/api/settings/closing');
+      return res.data as { defaultCommissionRate: number };
+    },
+  });
+
+  const isLeadConverted = Boolean(
+    lead?.isClient || lead?.leadStatus === 'Client converti' || lead?.conversationStage === 'CUSTOMER'
+  );
+
+  const openConvertModal = () => {
+    if (!lead) return;
+    const initAmt = lead.closedAmount ?? lead.estimatedAmount ?? '';
+    setConvertClosedAmount(initAmt ? String(initAmt) : '');
+    setConvertPaymentRef(lead.paymentReference || '');
+    setConvertCloserId(lead.assignedAgentId || '');
+    setShowConvertModal(true);
+  };
+
+  const handleConfirmConvert = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id) return;
+    setConvertingClient(true);
+    try {
+      const cleanAmt = convertClosedAmount ? parseInt(String(convertClosedAmount).replace(/\D/g, ''), 10) : 0;
+      await api.post(`/api/leads/${id}/convert-client`, {
+        closedAmount: isNaN(cleanAmt) ? 0 : cleanAmt,
+        assignedAgentId: isAdmin ? convertCloserId || null : undefined,
+        paymentReference: convertPaymentRef.trim() || null,
+        closingNotes: editNotes.trim() || null,
+      });
+      setShowConvertModal(false);
+      queryClient.invalidateQueries({ queryKey: ['lead', id] });
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-overview'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Erreur lors de la conversion en client');
+    } finally {
+      setConvertingClient(false);
+    }
+  };
+
+  const handleRevertProspect = async () => {
+    if (!id || !window.confirm('Voulez-vous repasser ce client au statut Prospect ?')) return;
+    try {
+      await api.post(`/api/leads/${id}/revert-prospect`);
+      queryClient.invalidateQueries({ queryKey: ['lead', id] });
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Erreur');
+    }
+  };
 
   useEffect(() => {
     if (lead) {
@@ -251,7 +332,26 @@ export const LeadDetail: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {isLeadConverted ? (
+            <button
+              onClick={openConvertModal}
+              className="flex items-center gap-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 font-extrabold px-4 py-2.5 rounded-xl text-xs transition-all"
+            >
+              <BadgeCheck className="w-4 h-4 text-emerald-400" />
+              <span>
+                Client Converti ({(lead.closedAmount ?? lead.estimatedAmount ?? 0).toLocaleString('fr-FR')} FCFA) — Modifier
+              </span>
+            </button>
+          ) : (
+            <button
+              onClick={openConvertModal}
+              className="flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold px-4 py-2.5 rounded-xl text-xs transition-colors shadow-lg shadow-amber-500/20"
+            >
+              <BadgeCheck className="w-4 h-4" />
+              <span>Convertir en Client & Valider Paiement</span>
+            </button>
+          )}
           <Link
             to={`/conversations?leadId=${lead.id}`}
             className="flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-4 py-2.5 rounded-xl text-xs transition-colors shadow-lg shadow-emerald-500/20"
@@ -554,7 +654,53 @@ export const LeadDetail: React.FC = () => {
 
           {/* Actions rapides Conseiller */}
           <div className="glass-panel p-6 rounded-2xl border border-slate-800 space-y-4">
-            <h3 className="text-xs font-bold text-white uppercase tracking-wider">Actions de gestion</h3>
+            <h3 className="text-xs font-bold text-white uppercase tracking-wider">Actions de gestion & Closing</h3>
+
+            {isLeadConverted && (
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between font-bold text-emerald-300">
+                  <span className="flex items-center gap-1">
+                    <BadgeCheck className="w-4 h-4" /> Vente validée (Client)
+                  </span>
+                  <button
+                    onClick={handleRevertProspect}
+                    className="text-[10px] text-rose-300 hover:underline font-semibold"
+                  >
+                    Repasser en prospect
+                  </button>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Montant encaissé :</span>
+                  <strong className="text-white">
+                    {(lead.closedAmount ?? lead.estimatedAmount ?? 0).toLocaleString('fr-FR')} FCFA
+                  </strong>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Commission closer ({lead.commissionRate ?? closingConfig?.defaultCommissionRate ?? 5}%) :</span>
+                  <strong className="text-purple-300">
+                    {(lead.commissionAmount ?? 0).toLocaleString('fr-FR')} FCFA
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            {isAdmin && (
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Closer attribué à ce prospect</label>
+                <select
+                  value={lead.assignedAgentId || ''}
+                  onChange={(e) => handleUpdateField({ assignedAgentId: e.target.value || null })}
+                  className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="">— Non attribué —</option>
+                  {closersList?.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="text-xs text-slate-400 block mb-1">Score : {lead.qualificationScore}/100 — Statut</label>
@@ -567,6 +713,7 @@ export const LeadDetail: React.FC = () => {
                 <option value="Prospect tiede">Prospect tiède</option>
                 <option value="Prospect qualifie">Prospect qualifié</option>
                 <option value="Opportunite chaude">Opportunité chaude</option>
+                <option value="Client converti">✓ Client converti</option>
               </select>
             </div>
 
@@ -649,6 +796,131 @@ export const LeadDetail: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Modale de Conversion Prospect -> Client */}
+      {showConvertModal && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111b21] border border-emerald-500/40 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">
+                  Validation de Vente & Commission
+                </span>
+                <h3 className="text-base font-extrabold text-white flex items-center gap-2 mt-0.5">
+                  <BadgeCheck className="w-5 h-5 text-emerald-400" />
+                  <span>Convertir {getLeadDisplayName(lead)} en Client</span>
+                </h3>
+              </div>
+              <button onClick={() => setShowConvertModal(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmConvert} className="space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 grid grid-cols-2 gap-3">
+                <div>
+                  <span className="text-[10px] text-slate-400 block">Offre sélectionnée</span>
+                  <strong className="text-emerald-300">{lead.recommendedOffer || 'Séjour ICT'}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 block">Montant estimé initial</span>
+                  <strong className="text-amber-300">
+                    {lead.estimatedAmount
+                      ? `${lead.estimatedAmount.toLocaleString('fr-FR')} FCFA`
+                      : lead.quotedPrice || lead.budget || 'Non chiffré'}
+                  </strong>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs text-white font-bold block mb-1.5">
+                  Montant réellement encaissé validé (en FCFA) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  step={500}
+                  value={convertClosedAmount}
+                  onChange={(e) => setConvertClosedAmount(e.target.value)}
+                  placeholder="Ex: 60000"
+                  className="w-full bg-slate-950 border border-emerald-500/50 rounded-xl px-3.5 py-2.5 text-sm font-extrabold text-white focus:border-emerald-400 focus:outline-none"
+                  autoFocus
+                />
+              </div>
+
+              {(() => {
+                const parsedAmt = parseInt(String(convertClosedAmount || '0').replace(/\D/g, ''), 10) || 0;
+                const closerObj = closersList?.find((c) => c.id === convertCloserId);
+                const rate = closerObj?.customCommissionRate ?? closingConfig?.defaultCommissionRate ?? 5;
+                const comm = Math.round(parsedAmt * (rate / 100));
+                return (
+                  <div className="p-3.5 rounded-xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-between">
+                    <div>
+                      <span className="text-[11px] font-bold text-purple-300 block">
+                        Commission Closer calculée automatiquement ({rate}%)
+                      </span>
+                      <span className="text-[10px] text-slate-400">Ajoutée au cumul des commissions acquises</span>
+                    </div>
+                    <span className="text-base font-black text-purple-200">
+                      {comm.toLocaleString('fr-FR')} FCFA
+                    </span>
+                  </div>
+                );
+              })()}
+
+              {isAdmin && (
+                <div>
+                  <label className="text-xs text-slate-300 font-semibold block mb-1">Closer responsable</label>
+                  <select
+                    value={convertCloserId}
+                    onChange={(e) => setConvertCloserId(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="">— Aucun closer spécifique —</option>
+                    {closersList?.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="text-xs text-slate-300 font-semibold block mb-1">
+                  Mode / Référence de paiement
+                </label>
+                <input
+                  type="text"
+                  value={convertPaymentRef}
+                  onChange={(e) => setConvertPaymentRef(e.target.value)}
+                  placeholder="Ex: Mobile Money / Virement / Espèces"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowConvertModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={convertingClient}
+                  className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-extrabold shadow-lg shadow-emerald-500/20"
+                >
+                  <BadgeCheck className="w-4 h-4" />
+                  <span>{convertingClient ? 'Validation...' : 'Valider le paiement & Convertir en Client'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

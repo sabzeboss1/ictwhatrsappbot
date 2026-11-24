@@ -685,10 +685,14 @@ Données actuelles connues sur ce prospect (session en cours) :
 ${JSON.stringify(sanitizedLeadData, null, 2)}
 
 RÈGLES D'EXTRACTION DES CRITÈRES COMMERCIAUX (utilisées par l'équipe de closing) :
-- "recommended_offer" : nom exact de l'offre / formule choisie ou recommandée.
+- "recommended_offer" : nom exact de l'offre / formule choisie ou recommandée UNIQUEMENT si le prospect a nommé ou choisi une offre. Tant que le prospect a seulement dit "Bonjour" ou "Puis-je en savoir plus à ce sujet ?" sans choisir d'offre, laisser IMPÉRATIVEMENT "recommended_offer": null et "product_identified": false.
+- RÈGLE DE QUALIFICATION INITIALE (TRÈS IMPORTANT POUR LE SCORING 10% vs 20%) :
+  * Tant que le prospect n'a PAS ENCORE donné le nom du produit/offre qui l'intéresse (ni nombre de participants, ni date, ni budget), tu DOIS mettre "customer_type": "Inconnu", "interaction_level": "repond_peu", "purchase_intent": "information", "product_identified": false et "custom_request": false.
+  * Dès que le prospect donne AU MOINS le nom du produit/offre qui l'intéresse (ex: Île Eding, Découvrir le Cameroun, Assistance Voyage AVIP, Inside School, Sourcing Turquie, Kribi, Ebogo, etc.), tu DOIS mettre "product_identified": true, renseigner "recommended_offer", passer "customer_type" à "Particulier" (ou Famille/Couple/Groupe/Entreprise si précisé) et "interaction_level" à "dialogue_actif".
+  * Ne mets JAMAIS "custom_request": true simplement parce que le menu d'accueil contient l'expression "sur mesure" : ne le mets à true que si le prospect formule lui-même une demande complexe hors catalogue.
 - "quoted_price" : UNIQUEMENT le prix que tu as effectivement communiqué au prospect (ou qu'il a cité comme tarif de l'offre), avec unité (ex: "75 000 FCFA / pers"). null si aucun prix n'a été annoncé. N'invente JAMAIS de prix.
 - "estimated_amount" : montant total estimé en FCFA (nombre entier, sans texte) = prix unitaire × participants si les deux sont connus avec certitude, sinon null.
-- "participants_count" et "preferred_date" : conserver les valeurs déjà connues tant que le prospect ne les modifie pas.
+- "participants_count" et "preferred_date" : conserver les valeurs déjà connues tant que le prospect ne les modifie pas. Ne jamais inventer participants_count = 1 par défaut si le prospect n'a pas dit qu'il était seul.
 - "first_name" / "last_name" : NE JAMAIS inventer. Ne remplir que si le prospect donne son nom.
 
 INSTRUCTION CRUCIALE DE FORMAT DE SORTIE :
@@ -700,7 +704,7 @@ Structure JSON exacte requise :
   "whatsapp_message": "Texte exact du message WhatsApp à envoyer au client (chaleureux, courtois, 1 question max)",
   "conversation_stage": "NEW_CONTACT",
   "intent": "Decouverte",
-  "customer_type": "Particulier",
+  "customer_type": "Inconnu",
   "need": null,
   "participants_count": null,
   "preferred_date": null,
@@ -715,7 +719,7 @@ Structure JSON exacte requise :
   "custom_request": false,
   "is_b2b": false,
   "is_vip": false,
-  "interaction_level": "dialogue_actif",
+  "interaction_level": "repond_peu",
   "objections": [],
   "first_name": null,
   "last_name": null,
@@ -1129,12 +1133,22 @@ Structure JSON exacte requise :
       whatsapp_message = `C'est bien noté ! Nous finalisons la proposition idéale pour votre projet de séjour. Souhaitez-vous qu'un conseiller Inside Cameroon Tourism prenne contact avec vous directement par appel pour affiner votre devis ?`;
     }
 
+    // Si aucun produit ni critère n'est encore donné, garder le prospect à 10/100 (Inconnu + repond_peu + information)
+    const hasAnyCriteria = Boolean(participants_count || preferred_date || budget || is_b2b || is_vip);
+    if (!product_identified && !recommended_offer && !hasAnyCriteria) {
+      customer_type = 'Inconnu';
+      purchase_intent = 'information';
+      custom_request = false;
+    } else if ((product_identified || recommended_offer) && customer_type === 'Inconnu') {
+      customer_type = 'Particulier';
+    }
+
     return {
       whatsapp_message,
       conversation_stage,
       intent: purchase_intent === 'veut_reserver' ? 'Reservation' : 'Information',
       customer_type,
-      need: `Séjour ou événement ${customer_type} (${recommended_offer || 'Tourisme Cameroun'})`,
+      need: recommended_offer ? `Séjour ou événement ${customer_type} (${recommended_offer})` : null,
       participants_count,
       preferred_date,
       budget,
@@ -1149,7 +1163,7 @@ Structure JSON exacte requise :
       custom_request,
       is_b2b,
       is_vip,
-      interaction_level: textTrimmed.length > 30 ? 'dialogue_actif' : 'repond_peu',
+      interaction_level: product_identified || recommended_offer || textTrimmed.length > 45 ? 'dialogue_actif' : 'repond_peu',
       objections: [],
       first_name: null,
       last_name: null,

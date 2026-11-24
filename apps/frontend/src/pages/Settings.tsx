@@ -34,6 +34,10 @@ import {
   FileUp,
   MessageSquare,
   HelpCircle,
+  Award,
+  BadgeCheck,
+  Shuffle,
+  Edit2,
 } from 'lucide-react';
 import { api } from '../lib/api';
 
@@ -74,13 +78,30 @@ export const Settings: React.FC = () => {
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
 
-  // Formulaire création utilisateur
+  // Formulaire création / édition utilisateur (Closer / Admin)
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'agent' | 'admin'>('agent');
+  const [customCommissionRate, setCustomCommissionRate] = useState('');
+  const [specialtyOffers, setSpecialtyOffers] = useState('');
   const [creatingUser, setCreatingUser] = useState(false);
   const [userMsg, setUserMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [editingUser, setEditingUser] = useState<any | null>(null);
+  const [editUserPassword, setEditUserPassword] = useState('');
+  const [editUserRate, setEditUserRate] = useState('');
+  const [editUserOffers, setEditUserOffers] = useState('');
+
+  // Paramétrage global des commissions et de l'attribution à tour de rôle
+  const [defaultCommissionInput, setDefaultCommissionInput] = useState('5');
+  const [autoAssignInput, setAutoAssignInput] = useState(true);
+  const [assignmentModeInput, setAssignmentModeInput] = useState<'round_robin' | 'offer_and_round_robin' | 'manual'>(
+    'offer_and_round_robin'
+  );
+  const [recalcCommissions, setRecalcCommissions] = useState(true);
+  const [savingClosingConfig, setSavingClosingConfig] = useState(false);
+  const [closingConfigMsg, setClosingConfigMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [distributingLeads, setDistributingLeads] = useState(false);
 
   // État WhatsApp
   const [waConnecting, setWaConnecting] = useState(false);
@@ -248,6 +269,36 @@ export const Settings: React.FC = () => {
       return res.data;
     },
   });
+
+  // Configuration des commissions et performances par closer
+  const { data: closingConfigData } = useQuery({
+    queryKey: ['settings-closing'],
+    queryFn: async () => {
+      const res = await api.get('/api/settings/closing');
+      return res.data as {
+        defaultCommissionRate: number;
+        autoAssignEnabled: boolean;
+        assignmentMode: 'round_robin' | 'offer_and_round_robin' | 'manual';
+      };
+    },
+  });
+
+  const { data: closersPerf } = useQuery({
+    queryKey: ['stats-closers-settings'],
+    queryFn: async () => {
+      const res = await api.get('/api/stats/closers');
+      return res.data;
+    },
+    refetchInterval: 15000,
+  });
+
+  useEffect(() => {
+    if (closingConfigData) {
+      setDefaultCommissionInput(String(closingConfigData.defaultCommissionRate ?? 5));
+      setAutoAssignInput(Boolean(closingConfigData.autoAssignEnabled));
+      setAssignmentModeInput(closingConfigData.assignmentMode || 'offer_and_round_robin');
+    }
+  }, [closingConfigData]);
 
   // Si le statut passe à connecté, on cache le QR Code
   useEffect(() => {
@@ -614,12 +665,26 @@ export const Settings: React.FC = () => {
     setCreatingUser(true);
 
     try {
-      await api.post('/api/users', { name, email, password, role });
-      setUserMsg({ type: 'success', text: `Utilisateur ${name} créé avec succès !` });
+      await api.post('/api/users', {
+        name,
+        email,
+        password,
+        role,
+        customCommissionRate: customCommissionRate.trim() !== '' ? Number(customCommissionRate) : null,
+        specialtyOffers: specialtyOffers
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      setUserMsg({ type: 'success', text: `Session Closer "${name}" (${email}) créée avec succès !` });
       setName('');
       setEmail('');
       setPassword('');
+      setCustomCommissionRate('');
+      setSpecialtyOffers('');
       queryClient.invalidateQueries({ queryKey: ['users'] });
+      queryClient.invalidateQueries({ queryKey: ['closers-list'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers-settings'] });
     } catch (err: any) {
       setUserMsg({
         type: 'error',
@@ -627,6 +692,109 @@ export const Settings: React.FC = () => {
       });
     } finally {
       setCreatingUser(false);
+    }
+  };
+
+  const handleSaveClosingConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingClosingConfig(true);
+    setClosingConfigMsg(null);
+    try {
+      const parsedRate = parseFloat(defaultCommissionInput);
+      const res = await api.put('/api/settings/closing', {
+        defaultCommissionRate: isNaN(parsedRate) ? 5 : parsedRate,
+        autoAssignEnabled: autoAssignInput,
+        assignmentMode: assignmentModeInput,
+        recalculateExistingCommissions: recalcCommissions,
+      });
+      setClosingConfigMsg({
+        type: 'success',
+        text: `✓ ${res.data.message} (Taux global : ${res.data.config.defaultCommissionRate}%)`,
+      });
+      queryClient.invalidateQueries({ queryKey: ['settings-closing'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers-settings'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-overview'] });
+    } catch (err: any) {
+      setClosingConfigMsg({
+        type: 'error',
+        text: err.response?.data?.error || 'Erreur lors de la sauvegarde des commissions.',
+      });
+    } finally {
+      setSavingClosingConfig(false);
+    }
+  };
+
+  const handleDistributeNow = async () => {
+    setDistributingLeads(true);
+    setClosingConfigMsg(null);
+    try {
+      const res = await api.post('/api/leads/distribute-round-robin');
+      setClosingConfigMsg({
+        type: 'success',
+        text:
+          res.data.assignedCount > 0
+            ? `✓ ${res.data.assignedCount} prospect(s) attribué(s) à tour de rôle entre ${res.data.closersCount} closer(s) actif(s).`
+            : 'Tous les prospects sont déjà attribués à un closer.',
+      });
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers-settings'] });
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+    } catch (err: any) {
+      setClosingConfigMsg({
+        type: 'error',
+        text: err.response?.data?.error || "Erreur lors de l'attribution automatique.",
+      });
+    } finally {
+      setDistributingLeads(false);
+    }
+  };
+
+  const handleToggleUserActive = async (u: any) => {
+    try {
+      await api.patch(`/api/users/${u.id}`, { isActive: !u.isActive });
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      queryClient.invalidateQueries({ queryKey: ['closers-list'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers-settings'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Erreur mise à jour');
+    }
+  };
+
+  const handleSaveEditUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    try {
+      await api.patch(`/api/users/${editingUser.id}`, {
+        name: editingUser.name,
+        email: editingUser.email,
+        role: editingUser.role,
+        password: editUserPassword.trim() || undefined,
+        customCommissionRate: editUserRate.trim() === '' ? null : Number(editUserRate),
+        specialtyOffers: editUserOffers
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      setEditingUser(null);
+      setEditUserPassword('');
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      queryClient.invalidateQueries({ queryKey: ['closers-list'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers-settings'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Erreur modification compte');
+    }
+  };
+
+  const handleDeleteUser = async (u: any) => {
+    if (!window.confirm(`Supprimer le compte "${u.name}" (${u.email}) ? Ses prospects seront désassignés.`)) return;
+    try {
+      await api.delete(`/api/users/${u.id}`);
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      queryClient.invalidateQueries({ queryKey: ['closers-list'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers-settings'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Erreur suppression');
     }
   };
 
@@ -1736,15 +1904,152 @@ export const Settings: React.FC = () => {
       </div>
 
       {/* ═══════════════════════════════════════════════════════ */}
-      {/* SECTION : Gestion des Utilisateurs & Conseillers       */}
+      {/* SECTION : Paramétrage des Commissions & Attribution     */}
+      {/* ═══════════════════════════════════════════════════════ */}
+      <div className="glass-panel p-5 sm:p-6 rounded-2xl border border-purple-500/30 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center shrink-0">
+              <Award className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-white">
+                Paramétrage des Commissions & Attribution des Leads (Closers)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Définissez le taux de commission global sur les ventes validées (ex. 5 %) et la règle d'attribution automatique à tour de rôle.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDistributeNow}
+            disabled={distributingLeads}
+            className="flex items-center gap-2 bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-lg shadow-indigo-500/20 transition-all"
+          >
+            <Shuffle className="w-4 h-4" />
+            <span>
+              {distributingLeads
+                ? 'Attribution en cours...'
+                : `Attribuer à tour de rôle les leads sans closer (${closersPerf?.summary?.unassignedProspectsCount || 0})`}
+            </span>
+          </button>
+        </div>
+
+        {closingConfigMsg && (
+          <div
+            className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
+              closingConfigMsg.type === 'success'
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+            }`}
+          >
+            {closingConfigMsg.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{closingConfigMsg.text}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSaveClosingConfig} className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+            <label className="block font-bold text-white">
+              Taux de commission des closers (%)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={0.5}
+                value={defaultCommissionInput}
+                onChange={(e) => setDefaultCommissionInput(e.target.value)}
+                className="w-28 bg-slate-950 border border-purple-500/40 rounded-xl px-3 py-2 text-sm font-black text-purple-200 focus:outline-none focus:border-purple-400"
+              />
+              <span className="text-slate-300 font-semibold">% du montant réellement encaissé</span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Exemple : à 5 %, une vente validée à 60 000 FCFA génère automatiquement 3 000 FCFA de commission pour le closer.
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+            <label className="block font-bold text-white">
+              Règle de réception automatique des prospects
+            </label>
+            <select
+              value={assignmentModeInput}
+              onChange={(e) => setAssignmentModeInput(e.target.value as any)}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+            >
+              <option value="offer_and_round_robin">
+                À tour de rôle (Round-Robin) + Critères d'offres par closer
+              </option>
+              <option value="round_robin">
+                À tour de rôle équitable pur (Round-Robin entre tous les closers actifs)
+              </option>
+              <option value="manual">
+                Attribution manuelle uniquement par l'administrateur
+              </option>
+            </select>
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                type="checkbox"
+                id="autoAssignToggle"
+                checked={autoAssignInput}
+                onChange={(e) => setAutoAssignInput(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950 text-emerald-500"
+              />
+              <label htmlFor="autoAssignToggle" className="text-[11px] text-slate-300 cursor-pointer">
+                Activer l'attribution automatique dès l'arrivée d'un nouveau prospect WhatsApp
+              </label>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col justify-between space-y-3">
+            <div className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                id="recalcComm"
+                checked={recalcCommissions}
+                onChange={(e) => setRecalcCommissions(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950 text-purple-500 mt-0.5"
+              />
+              <label htmlFor="recalcComm" className="text-[11px] text-slate-300 cursor-pointer">
+                Mettre également à jour le calcul des commissions sur les ventes déjà converties
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingClosingConfig}
+              className="w-full flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold py-2.5 rounded-xl transition-all shadow-lg shadow-emerald-500/20"
+            >
+              <Save className="w-4 h-4" />
+              <span>{savingClosingConfig ? 'Sauvegarde...' : 'Enregistrer le taux & les règles'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* ═══════════════════════════════════════════════════════ */}
+      {/* SECTION : Sessions Individuelles Closers & Équipe       */}
       {/* ═══════════════════════════════════════════════════════ */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Formulaire ajout agent */}
+        {/* Formulaire création de session closer */}
         <div className="glass-panel p-4 sm:p-6 rounded-2xl border border-slate-800 space-y-4">
-          <h2 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
-            <UserPlus className="w-4 h-4 text-emerald-400" />
-            <span>Ajouter un Conseiller</span>
-          </h2>
+          <div>
+            <h2 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+              <UserPlus className="w-4 h-4 text-emerald-400" />
+              <span>Créer une Session Closer</span>
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-1">
+              Chaque closer dispose de son identifiant et mot de passe personnel avec visibilité restreinte à son portefeuille.
+            </p>
+          </div>
 
           {userMsg && (
             <div
@@ -1761,11 +2066,11 @@ export const Settings: React.FC = () => {
 
           <form onSubmit={handleCreateUser} className="space-y-3 text-xs">
             <div>
-              <label className="block text-slate-400 mb-1">Nom complet</label>
+              <label className="block text-slate-400 mb-1">Nom complet du Closer *</label>
               <input
                 type="text"
                 required
-                placeholder="Ex: Brenda Nguemo"
+                placeholder="Ex: Closer 01 — Brenda Nguemo"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
@@ -1773,11 +2078,11 @@ export const Settings: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-slate-400 mb-1">Email</label>
+              <label className="block text-slate-400 mb-1">Identifiant (Email de connexion) *</label>
               <input
                 type="email"
                 required
-                placeholder="agent@ict.cm"
+                placeholder="closer1@ict.cm"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
@@ -1785,7 +2090,7 @@ export const Settings: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-slate-400 mb-1">Mot de passe provisoire</label>
+              <label className="block text-slate-400 mb-1">Mot de passe de session *</label>
               <input
                 type="password"
                 required
@@ -1796,69 +2101,283 @@ export const Settings: React.FC = () => {
               />
             </div>
 
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-slate-400 mb-1">Rôle</label>
+                <select
+                  value={role}
+                  onChange={(e) => setRole(e.target.value as any)}
+                  className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="agent">Closer (Portefeuille dédié)</option>
+                  <option value="admin">Administrateur (Vue globale)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Commission spécifique (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  placeholder={`Défaut: ${defaultCommissionInput}%`}
+                  value={customCommissionRate}
+                  onChange={(e) => setCustomCommissionRate(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
             <div>
-              <label className="block text-slate-400 mb-1">Rôle</label>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as any)}
+              <label className="block text-slate-400 mb-1">
+                Critères d'offres dédiées (optionnel, séparées par virgule)
+              </label>
+              <input
+                type="text"
+                placeholder="Ex: ILE_EDING, Kribi (vide = toutes offres à tour de rôle)"
+                value={specialtyOffers}
+                onChange={(e) => setSpecialtyOffers(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
-              >
-                <option value="agent">Conseiller Commercial (Agent)</option>
-                <option value="admin">Administrateur (Admin)</option>
-              </select>
+              />
             </div>
 
             <button
               type="submit"
               disabled={creatingUser}
-              className="w-full mt-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold py-2.5 rounded-xl transition-colors shadow-lg shadow-emerald-500/20"
+              className="w-full mt-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold py-2.5 rounded-xl transition-colors shadow-lg shadow-emerald-500/20"
             >
-              {creatingUser ? 'Création...' : 'Créer le compte'}
+              {creatingUser ? 'Création...' : 'Créer la session Closer'}
             </button>
           </form>
         </div>
 
-        {/* Liste des utilisateurs enregistrés */}
+        {/* Liste des Closers & Administrateurs avec KPIs */}
         <div className="lg:col-span-2 glass-panel p-4 sm:p-6 rounded-2xl border border-slate-800 space-y-4">
-          <h2 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
-            <Users className="w-4 h-4 text-emerald-400" />
-            <span>Comptes Conseillers & Administrateurs</span>
-          </h2>
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                <Users className="w-4 h-4 text-emerald-400" />
+                <span>Équipe Closers & Administrateurs ({users?.length || 0})</span>
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Gérez vos closers, leur participation au tour de rôle, leurs identifiants et suivez leurs ventes et commissions.
+              </p>
+            </div>
+          </div>
 
           <div className="overflow-x-auto -mx-4 sm:mx-0">
-            <table className="w-full text-left text-xs min-w-[340px]">
-              <thead className="border-b border-slate-800 text-slate-400 font-semibold uppercase tracking-wider">
+            <table className="w-full text-left text-xs min-w-[560px]">
+              <thead className="border-b border-slate-800 text-slate-400 font-semibold uppercase tracking-wider text-[11px]">
                 <tr>
-                  <th className="py-2.5 px-3">Nom</th>
-                  <th className="py-2.5 px-3">Email</th>
-                  <th className="py-2.5 px-3">Rôle</th>
-                  <th className="py-2.5 px-3">Leads assignés</th>
+                  <th className="py-2.5 px-3">Closer / Identifiant</th>
+                  <th className="py-2.5 px-3">Rôle & Tour de rôle</th>
+                  <th className="py-2.5 px-3">Prospects</th>
+                  <th className="py-2.5 px-3">Ventes & Taux</th>
+                  <th className="py-2.5 px-3">CA Réalisé & Commission</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 text-slate-200">
-                {users?.map((u: any) => (
-                  <tr key={u.id}>
-                    <td className="py-2.5 px-3 font-semibold text-white">{u.name}</td>
-                    <td className="py-2.5 px-3 text-slate-400 truncate">{u.email}</td>
-                    <td className="py-2.5 px-3">
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          u.role === 'admin'
-                            ? 'bg-purple-500/20 text-purple-300'
-                            : 'bg-emerald-500/20 text-emerald-300'
-                        }`}
-                      >
-                        {u.role === 'admin' ? 'Admin' : 'Agent'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-400">{u._count?.leads || 0}</td>
-                  </tr>
-                ))}
+                {users?.map((u: any) => {
+                  const perfRow = closersPerf?.closers?.find((c: any) => c.closer.id === u.id);
+                  const effectiveRate = u.customCommissionRate ?? closingConfigData?.defaultCommissionRate ?? 5;
+                  return (
+                    <tr key={u.id} className="hover:bg-slate-800/30">
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-white">{u.name}</div>
+                        <div className="text-[11px] text-slate-400 font-mono">{u.email}</div>
+                        {u.specialtyOffers?.length > 0 && (
+                          <div className="text-[10px] text-emerald-400 mt-0.5">
+                            Offres : {u.specialtyOffers.join(', ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              u.role === 'admin'
+                                ? 'bg-purple-500/20 text-purple-300'
+                                : 'bg-emerald-500/20 text-emerald-300'
+                            }`}
+                          >
+                            {u.role === 'admin' ? 'Admin' : 'Closer'}
+                          </span>
+                          {u.role === 'agent' && (
+                            <button
+                              onClick={() => handleToggleUserActive(u)}
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                u.isActive !== false
+                                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                              title="Activer ou mettre en pause dans la réception automatique à tour de rôle"
+                            >
+                              {u.isActive !== false ? 'Actif (Tour de rôle)' : 'En pause'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-1">
+                          Commission : <strong className="text-purple-300">{effectiveRate}%</strong>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 font-bold text-white">
+                        {perfRow?.totalProspects ?? u._count?.leads ?? 0}
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-emerald-400">
+                          {perfRow?.salesCount ?? 0} vente(s)
+                        </div>
+                        <div className="text-[10px] text-indigo-300 font-semibold">
+                          Conversion : {perfRow?.conversionRate ?? 0}%
+                        </div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-amber-300">
+                          {(perfRow?.realizedRevenueFcfa || 0).toLocaleString('fr-FR')} FCFA
+                        </div>
+                        <div className="text-[11px] font-extrabold text-purple-300">
+                          Comm. : {(perfRow?.totalCommissionFcfa || 0).toLocaleString('fr-FR')} FCFA
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            onClick={() => {
+                              setEditingUser({ ...u });
+                              setEditUserPassword('');
+                              setEditUserRate(
+                                u.customCommissionRate !== null && u.customCommissionRate !== undefined
+                                  ? String(u.customCommissionRate)
+                                  : ''
+                              );
+                              setEditUserOffers(Array.isArray(u.specialtyOffers) ? u.specialtyOffers.join(', ') : '');
+                            }}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                            title="Modifier identifiants / mot de passe / taux de commission"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteUser(u)}
+                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30"
+                            title="Supprimer ce compte"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </div>
       </div>
+
+      {/* Modale d'édition d'un Closer (mot de passe, commission, critères d'offres) */}
+      {editingUser && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111b21] border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-extrabold text-white">
+                Modifier la session de {editingUser.name}
+              </h3>
+              <button onClick={() => setEditingUser(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditUser} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1">Nom complet</label>
+                <input
+                  type="text"
+                  required
+                  value={editingUser.name}
+                  onChange={(e) => setEditingUser({ ...editingUser, name: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Email de connexion</label>
+                <input
+                  type="email"
+                  required
+                  value={editingUser.email}
+                  onChange={(e) => setEditingUser({ ...editingUser, email: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">
+                  Nouveau mot de passe (laisser vide pour conserver l'actuel)
+                </label>
+                <input
+                  type="password"
+                  value={editUserPassword}
+                  onChange={(e) => setEditUserPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-slate-400 mb-1">Rôle</label>
+                  <select
+                    value={editingUser.role}
+                    onChange={(e) => setEditingUser({ ...editingUser, role: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="agent">Closer</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Taux commission (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={editUserRate}
+                    onChange={(e) => setEditUserRate(e.target.value)}
+                    placeholder={`Global (${defaultCommissionInput}%)`}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Critères d'offres dédiées</label>
+                <input
+                  type="text"
+                  value={editUserOffers}
+                  onChange={(e) => setEditUserOffers(e.target.value)}
+                  placeholder="Ex: ILE_EDING, Kribi"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-semibold"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+                >
+                  Enregistrer
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

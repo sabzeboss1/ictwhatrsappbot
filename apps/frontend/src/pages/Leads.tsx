@@ -22,19 +22,28 @@ import {
   Ban,
   Send,
   Save,
+  UserCheck,
+  Award,
+  TrendingUp,
+  BadgeCheck,
+  Shuffle,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth-context';
 import { getLeadDisplayName, isLidAccount } from '../lib/lead-utils';
 
 export const Leads: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { user, isAdmin } = useAuth();
   const [searchParams] = useSearchParams();
 
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || '');
   const [stageFilter, setStageFilter] = useState(searchParams.get('stage') || '');
   const [offerFilter, setOfferFilter] = useState(searchParams.get('offer') || '');
+  const [closerFilter, setCloserFilter] = useState(searchParams.get('closerId') || '');
+  const [clientStatusFilter, setClientStatusFilter] = useState(searchParams.get('clientStatus') || '');
   const [followUpFilter, setFollowUpFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -45,6 +54,16 @@ export const Leads: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [resyncing, setResyncing] = useState(false);
   const [exporting, setExporting] = useState<'csv' | 'xlsx' | null>(null);
+  const [distributing, setDistributing] = useState(false);
+  const [bulkCloserId, setBulkCloserId] = useState('');
+
+  // Modale de conversion « Prospect » -> « Client » avec validation du montant réellement encaissé
+  const [convertModalLead, setConvertModalLead] = useState<any | null>(null);
+  const [convertClosedAmount, setConvertClosedAmount] = useState('');
+  const [convertPaymentRef, setConvertPaymentRef] = useState('');
+  const [convertCloserId, setConvertCloserId] = useState('');
+  const [convertNotes, setConvertNotes] = useState('');
+  const [convertingClient, setConvertingClient] = useState(false);
 
   // Édition rapide dans le tiroir (Drawer)
   const [editOffer, setEditOffer] = useState('');
@@ -76,7 +95,22 @@ export const Leads: React.FC = () => {
   }, [selectedLead]);
 
   const { data: leadsData, isLoading } = useQuery({
-    queryKey: ['leads', { search, statusFilter, stageFilter, offerFilter, followUpFilter, dateFrom, dateTo, sortBy, page }],
+    queryKey: [
+      'leads',
+      {
+        search,
+        statusFilter,
+        stageFilter,
+        offerFilter,
+        closerFilter,
+        clientStatusFilter,
+        followUpFilter,
+        dateFrom,
+        dateTo,
+        sortBy,
+        page,
+      },
+    ],
     queryFn: async () => {
       const res = await api.get('/api/leads', {
         params: {
@@ -84,6 +118,8 @@ export const Leads: React.FC = () => {
           status: statusFilter || undefined,
           stage: stageFilter || undefined,
           offer: offerFilter || undefined,
+          assignedAgentId: isAdmin ? closerFilter || undefined : undefined,
+          clientStatus: clientStatusFilter || undefined,
           followUp: followUpFilter || undefined,
           from: dateFrom || undefined,
           to: dateTo || undefined,
@@ -97,6 +133,121 @@ export const Leads: React.FC = () => {
     },
     refetchInterval: 15000,
   });
+
+  // KPIs en temps réel (pour le closer connecté ou la vue globale/filtrée de l'admin)
+  const { data: closersPerf } = useQuery({
+    queryKey: ['stats-closers', isAdmin ? closerFilter : user?.id],
+    queryFn: async () => {
+      const res = await api.get('/api/stats/closers', {
+        params: {
+          closerId: isAdmin && closerFilter && closerFilter !== 'unassigned' ? closerFilter : undefined,
+        },
+      });
+      return res.data;
+    },
+    refetchInterval: 15000,
+  });
+
+  // Liste des closers pour les filtres et attributions
+  const { data: closersList } = useQuery({
+    queryKey: ['closers-list'],
+    queryFn: async () => {
+      const res = await api.get('/api/closers/list');
+      return res.data as Array<{
+        id: string;
+        name: string;
+        email: string;
+        isActive: boolean;
+        customCommissionRate: number | null;
+      }>;
+    },
+  });
+
+  const openConvertModal = (lead: any, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const initialAmt = lead.closedAmount ?? lead.estimatedAmount ?? '';
+    setConvertClosedAmount(initialAmt ? String(initialAmt) : '');
+    setConvertPaymentRef(lead.paymentReference || '');
+    setConvertCloserId(lead.assignedAgentId || ( !isAdmin ? user?.id || '' : '' ));
+    setConvertNotes(lead.closingNotes || '');
+    setConvertModalLead(lead);
+  };
+
+  const handleConfirmConvertClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convertModalLead) return;
+    setConvertingClient(true);
+    try {
+      const cleanAmt = convertClosedAmount ? parseInt(String(convertClosedAmount).replace(/\D/g, ''), 10) : 0;
+      const res = await api.post(`/api/leads/${convertModalLead.id}/convert-client`, {
+        closedAmount: isNaN(cleanAmt) ? 0 : cleanAmt,
+        assignedAgentId: isAdmin ? convertCloserId || null : undefined,
+        paymentReference: convertPaymentRef.trim() || null,
+        closingNotes: convertNotes.trim() || null,
+      });
+      if (selectedLead?.id === convertModalLead.id) {
+        setSelectedLead({ ...selectedLead, ...res.data });
+      }
+      setConvertModalLead(null);
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-overview'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Erreur lors de la conversion en client');
+    } finally {
+      setConvertingClient(false);
+    }
+  };
+
+  const handleRevertToProspect = async (leadId: string) => {
+    if (!window.confirm('Voulez-vous repasser ce client au statut Prospect ?')) return;
+    try {
+      const res = await api.post(`/api/leads/${leadId}/revert-prospect`);
+      if (selectedLead?.id === leadId) {
+        setSelectedLead({ ...selectedLead, ...res.data });
+      }
+      setConvertModalLead(null);
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-overview'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Erreur lors du changement de statut');
+    }
+  };
+
+  const handleDistributeRoundRobin = async () => {
+    setDistributing(true);
+    try {
+      const res = await api.post('/api/leads/distribute-round-robin');
+      alert(
+        res.data.assignedCount > 0
+          ? `✓ ${res.data.assignedCount} prospect(s) attribué(s) automatiquement à tour de rôle entre ${res.data.closersCount} closer(s) actif(s).`
+          : 'Aucun prospect sans closer à attribuer (ou aucun closer actif).'
+      );
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || "Erreur lors de l'attribution à tour de rôle");
+    } finally {
+      setDistributing(false);
+    }
+  };
+
+  const handleBulkAssignCloser = async (targetCloserId: string) => {
+    if (!selectedIds.length) return;
+    try {
+      await api.post('/api/leads/bulk-assign', {
+        leadIds: selectedIds,
+        assignedAgentId: targetCloserId === 'unassigned' ? null : targetCloserId,
+      });
+      setSelectedIds([]);
+      setBulkCloserId('');
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || "Erreur lors de l'attribution");
+    }
+  };
 
   const handleExport = async (format: 'xlsx' | 'csv') => {
     setExporting(format);
@@ -250,8 +401,24 @@ export const Leads: React.FC = () => {
     else setSelectedIds((prev) => Array.from(new Set([...prev, ...allCurrentIds])));
   };
 
-  const getStatusBadge = (status: string) => {
+  const isLeadConverted = (lead: any) =>
+    Boolean(lead?.isClient || lead?.leadStatus === 'Client converti' || lead?.conversationStage === 'CUSTOMER');
+
+  const getStatusBadge = (status: string, lead?: any) => {
+    if (lead && isLeadConverted(lead)) {
+      return (
+        <span className="text-[11px] bg-emerald-500 text-slate-950 font-extrabold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shadow-sm shadow-emerald-500/30">
+          <BadgeCheck className="w-3.5 h-3.5" /> Client Converti
+        </span>
+      );
+    }
     switch (status) {
+      case 'Client converti':
+        return (
+          <span className="text-[11px] bg-emerald-500 text-slate-950 font-extrabold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
+            <BadgeCheck className="w-3.5 h-3.5" /> Client Converti
+          </span>
+        );
       case 'Opportunite chaude':
         return (
           <span className="text-[11px] bg-rose-500/20 text-rose-300 font-bold px-2 py-0.5 rounded-full border border-rose-500/30 inline-flex items-center gap-1">
@@ -305,6 +472,45 @@ export const Leads: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {isAdmin && selectedIds.length > 0 && (
+            <div className="flex items-center gap-1.5 bg-slate-900 border border-emerald-500/40 rounded-xl px-2.5 py-1.5 text-xs">
+              <span className="text-slate-400 font-semibold">Attribuer ({selectedIds.length}) :</span>
+              <select
+                value={bulkCloserId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBulkCloserId(val);
+                  if (val) handleBulkAssignCloser(val);
+                }}
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+              >
+                <option value="">Choisir un closer...</option>
+                {closersList?.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+                <option value="unassigned">— Retirer l'attribution —</option>
+              </select>
+            </div>
+          )}
+
+          {isAdmin && (closersPerf?.summary?.unassignedProspectsCount || 0) > 0 && (
+            <button
+              onClick={handleDistributeRoundRobin}
+              disabled={distributing}
+              className="flex items-center gap-1.5 bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white font-bold px-3.5 py-2 rounded-xl text-xs shadow-lg shadow-indigo-500/20 transition-all"
+              title="Répartir automatiquement les prospects non attribués à tour de rôle entre les closers actifs"
+            >
+              <Shuffle className="w-4 h-4" />
+              <span>
+                {distributing
+                  ? 'Répartition...'
+                  : `Distribuer à tour de rôle (${closersPerf?.summary?.unassignedProspectsCount})`}
+              </span>
+            </button>
+          )}
+
           {selectedIds.length > 0 && (
             <button
               onClick={openBulkFollowUp}
@@ -343,6 +549,86 @@ export const Leads: React.FC = () => {
         </div>
       </div>
 
+      {/* Bandeau KPIs Closer / Équipe en temps réel : Prospects • Ventes • Taux Conversion • CA Réalisé vs Estimé • Commissions */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="glass-panel p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              {isAdmin ? 'Prospects Reçus' : 'Mon Portefeuille'}
+            </p>
+            <p className="text-2xl font-black text-white mt-1">
+              {closersPerf?.summary?.totalProspects ?? leadsData?.total ?? 0}
+            </p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              {isAdmin
+                ? `${closersPerf?.summary?.unassignedProspectsCount || 0} non attribué(s)`
+                : 'Prospects attribués'}
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-slate-800 text-emerald-400 flex items-center justify-center">
+            <Users className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="glass-panel p-4 rounded-2xl border border-emerald-500/30 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">Ventes Conclues</p>
+            <p className="text-2xl font-black text-white mt-1">
+              {closersPerf?.summary?.salesCount ?? 0}
+            </p>
+            <p className="text-[11px] text-emerald-300/90 mt-0.5">Clients convertis & payés</p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+            <BadgeCheck className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="glass-panel p-4 rounded-2xl border border-indigo-500/30 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">Taux de Conversion</p>
+            <p className="text-2xl font-black text-white mt-1">
+              {closersPerf?.summary?.conversionRate ?? 0}%
+            </p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              {closersPerf?.summary?.salesCount || 0} vente(s) / {closersPerf?.summary?.totalProspects || 0} prospect(s)
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center">
+            <TrendingUp className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="glass-panel p-4 rounded-2xl border border-amber-500/30 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-400">CA Réalisé (Validé)</p>
+            <p className="text-lg font-black text-white mt-1">
+              {(closersPerf?.summary?.realizedRevenueFcfa || 0).toLocaleString('fr-FR')} FCFA
+            </p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              vs Estimé : {(closersPerf?.summary?.estimatedRevenueFcfa || 0).toLocaleString('fr-FR')} FCFA
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center">
+            <Coins className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="glass-panel p-4 rounded-2xl border border-purple-500/40 bg-purple-500/5 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-purple-300">
+              Commissions Acquises ({closersPerf?.config?.defaultCommissionRate ?? 5}%)
+            </p>
+            <p className="text-lg font-black text-purple-200 mt-1">
+              {(closersPerf?.summary?.totalCommissionFcfa || 0).toLocaleString('fr-FR')} FCFA
+            </p>
+            <p className="text-[11px] text-purple-300/80 mt-0.5">Calculées sur ventes validées</p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center">
+            <Award className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
+
       {/* Barre de Filtres & Recherche */}
       <div className="glass-panel p-4 rounded-2xl border border-slate-800 space-y-3">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -361,6 +647,19 @@ export const Leads: React.FC = () => {
           </div>
 
           <select
+            value={clientStatusFilter}
+            onChange={(e) => {
+              setClientStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            className="bg-slate-900 border border-emerald-500/40 rounded-xl px-3 py-2 text-xs text-emerald-300 font-semibold focus:outline-none focus:border-emerald-500"
+          >
+            <option value="">Prospects & Clients (Tous)</option>
+            <option value="prospect">Prospects en cours uniquement</option>
+            <option value="client">✓ Clients convertis (Ventes validées)</option>
+          </select>
+
+          <select
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
@@ -369,6 +668,7 @@ export const Leads: React.FC = () => {
             className="bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
           >
             <option value="">Tous les statuts</option>
+            <option value="Client converti">✓ Client converti (Payé)</option>
             <option value="Opportunite chaude">Opportunité chaude (≥ 80)</option>
             <option value="Prospect qualifie">Prospect qualifié (61-80)</option>
             <option value="Prospect tiede">Prospect tiède (31-60)</option>
@@ -384,11 +684,34 @@ export const Leads: React.FC = () => {
             className="bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
           >
             <option value="">Toutes les offres</option>
+            <option value="ILE_EDING">Île Eding</option>
             <option value="Kribi">Kribi & Chutes de la Lobé</option>
             <option value="Ebogo">Écotourisme Ebogo & Pirogue</option>
             <option value="Mont Cameroun">Ascension Mont Cameroun</option>
             <option value="Limb">Limbé & Sémé Beach</option>
+            <option value="AVIP">Assistance Voyage (AVIP)</option>
+            <option value="Inside School">Inside School & Team Building</option>
+            <option value="Turquie">Sourcing Turquie</option>
           </select>
+
+          {isAdmin && (
+            <select
+              value={closerFilter}
+              onChange={(e) => {
+                setCloserFilter(e.target.value);
+                setPage(1);
+              }}
+              className="bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+            >
+              <option value="">Tous les closers</option>
+              <option value="unassigned">Non attribués</option>
+              {closersList?.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Closer : {c.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             value={stageFilter}
@@ -429,6 +752,7 @@ export const Leads: React.FC = () => {
           >
             <option value="updatedAt">Tri : Activité récente</option>
             <option value="qualificationScore">Tri : Score décroissant</option>
+            <option value="closedAmount">Tri : Montant encaissé validé</option>
             <option value="estimatedAmount">Tri : Montant estimé</option>
             <option value="participantsCount">Tri : Nb participants</option>
             <option value="createdAt">Tri : Date de création</option>
@@ -457,13 +781,23 @@ export const Leads: React.FC = () => {
               }}
               className="bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs text-white"
             />
-            {(search || statusFilter || stageFilter || offerFilter || followUpFilter || dateFrom || dateTo) && (
+            {(search ||
+              statusFilter ||
+              stageFilter ||
+              offerFilter ||
+              closerFilter ||
+              clientStatusFilter ||
+              followUpFilter ||
+              dateFrom ||
+              dateTo) && (
               <button
                 onClick={() => {
                   setSearch('');
                   setStatusFilter('');
                   setStageFilter('');
                   setOfferFilter('');
+                  setCloserFilter('');
+                  setClientStatusFilter('');
                   setFollowUpFilter('');
                   setDateFrom('');
                   setDateTo('');
@@ -573,6 +907,12 @@ export const Leads: React.FC = () => {
                           {lead.customerType && lead.customerType !== 'Inconnu' ? ` • ${lead.customerType}` : ''}
                         </div>
                         {lead.company && <div className="text-[10px] text-amber-400 font-semibold">{lead.company}</div>}
+                        {lead.assignedAgent && (
+                          <div className="text-[10px] text-indigo-300 font-semibold mt-0.5 flex items-center gap-1">
+                            <UserCheck className="w-3 h-3 text-indigo-400" />
+                            <span>Closer : {lead.assignedAgent.name}</span>
+                          </div>
+                        )}
                       </td>
 
                       {/* Offre sélectionnée */}
@@ -592,27 +932,47 @@ export const Leads: React.FC = () => {
                         )}
                       </td>
 
-                      {/* Prix & Budget */}
+                      {/* Prix & Budget (+ Montant encaissé validé et commission closer) */}
                       <td className="py-3.5 px-3 whitespace-nowrap">
-                        {lead.quotedPrice ? (
-                          <div className="font-bold text-white flex items-center gap-1">
-                            <Coins className="w-3.5 h-3.5 text-amber-400" />
-                            <span>{lead.quotedPrice}</span>
-                          </div>
-                        ) : lead.budget ? (
-                          <div className="font-semibold text-slate-200" title="Budget annoncé par le prospect">
-                            Budget : {lead.budget}
+                        {isLeadConverted(lead) && typeof lead.closedAmount === 'number' ? (
+                          <div>
+                            <div className="font-extrabold text-emerald-400 flex items-center gap-1">
+                              <BadgeCheck className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Encaissé : {lead.closedAmount.toLocaleString('fr-FR')} FCFA</span>
+                            </div>
+                            <div className="text-[10px] text-purple-300 font-semibold mt-0.5">
+                              Commission ({lead.commissionRate ?? closersPerf?.config?.defaultCommissionRate ?? 5}%) :{' '}
+                              {(lead.commissionAmount ?? 0).toLocaleString('fr-FR')} FCFA
+                            </div>
+                            {lead.estimatedAmount ? (
+                              <div className="text-[10px] text-slate-500">
+                                Estimé init. : {lead.estimatedAmount.toLocaleString('fr-FR')} FCFA
+                              </div>
+                            ) : null}
                           </div>
                         ) : (
-                          <span className="text-slate-500">—</span>
+                          <>
+                            {lead.quotedPrice ? (
+                              <div className="font-bold text-white flex items-center gap-1">
+                                <Coins className="w-3.5 h-3.5 text-amber-400" />
+                                <span>{lead.quotedPrice}</span>
+                              </div>
+                            ) : lead.budget ? (
+                              <div className="font-semibold text-slate-200" title="Budget annoncé par le prospect">
+                                Budget : {lead.budget}
+                              </div>
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
+                            {lead.estimatedAmount ? (
+                              <div className="text-[10px] text-emerald-400 font-semibold mt-0.5">
+                                Total ≈ {lead.estimatedAmount.toLocaleString('fr-FR')} FCFA
+                              </div>
+                            ) : lead.quotedPrice && lead.budget ? (
+                              <div className="text-[10px] text-slate-400 mt-0.5">Budget : {lead.budget}</div>
+                            ) : null}
+                          </>
                         )}
-                        {lead.estimatedAmount ? (
-                          <div className="text-[10px] text-emerald-400 font-semibold mt-0.5">
-                            Total ≈ {lead.estimatedAmount.toLocaleString('fr-FR')} FCFA
-                          </div>
-                        ) : lead.quotedPrice && lead.budget ? (
-                          <div className="text-[10px] text-slate-400 mt-0.5">Budget : {lead.budget}</div>
-                        ) : null}
                       </td>
 
                       {/* Participants */}
@@ -642,7 +1002,7 @@ export const Leads: React.FC = () => {
                       {/* Score & Statut */}
                       <td className="py-3.5 px-3">
                         <div className="flex items-center gap-2 mb-1">
-                          {getStatusBadge(lead.leadStatus)}
+                          {getStatusBadge(lead.leadStatus, lead)}
                           <span className="font-extrabold text-emerald-400">{lead.qualificationScore}/100</span>
                         </div>
                         <div className="text-[10px] text-slate-400">
@@ -675,6 +1035,25 @@ export const Leads: React.FC = () => {
                       {/* Actions rapides */}
                       <td className="py-3.5 px-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1.5">
+                          {isLeadConverted(lead) ? (
+                            <button
+                              onClick={(e) => openConvertModal(lead, e)}
+                              title="Client converti — Modifier le montant encaissé ou la vente"
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 font-bold text-[11px] inline-flex items-center gap-1 transition-colors"
+                            >
+                              <BadgeCheck className="w-3.5 h-3.5" />
+                              <span>Client ✓</span>
+                            </button>
+                          ) : (
+                            <button
+                              onClick={(e) => openConvertModal(lead, e)}
+                              title="Convertir ce Prospect en Client et valider le montant encaissé"
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-[11px] inline-flex items-center gap-1 shadow-sm shadow-emerald-500/20 transition-all"
+                            >
+                              <BadgeCheck className="w-3.5 h-3.5" />
+                              <span>Convertir en Client</span>
+                            </button>
+                          )}
                           <button
                             onClick={(e) => openSingleFollowUp(lead, e)}
                             disabled={lead.optOut}
@@ -753,6 +1132,71 @@ export const Leads: React.FC = () => {
           </div>
 
           <div className="py-5 space-y-5 flex-1 text-xs">
+            {/* Bouton de Conversion Prospect -> Client dans le Drawer */}
+            <div
+              className={`p-4 rounded-2xl border space-y-2.5 ${
+                isLeadConverted(selectedLead)
+                  ? 'bg-emerald-500/10 border-emerald-500/40'
+                  : 'bg-gradient-to-r from-emerald-500/15 to-teal-500/10 border-emerald-500/30'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-white flex items-center gap-1.5">
+                  <BadgeCheck className="w-4 h-4 text-emerald-400" />
+                  <span>{isLeadConverted(selectedLead) ? 'Vente Conclue (Statut Client)' : 'Conversion Vente & Paiement'}</span>
+                </span>
+                {isLeadConverted(selectedLead) && (
+                  <span className="text-[10px] bg-emerald-500 text-slate-950 font-extrabold px-2 py-0.5 rounded-full">
+                    CLIENT PAYÉ
+                  </span>
+                )}
+              </div>
+
+              {isLeadConverted(selectedLead) ? (
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex justify-between text-slate-300">
+                    <span>Montant réellement encaissé :</span>
+                    <strong className="text-emerald-400">
+                      {(selectedLead.closedAmount ?? selectedLead.estimatedAmount ?? 0).toLocaleString('fr-FR')} FCFA
+                    </strong>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span>Commission closer ({selectedLead.commissionRate ?? closersPerf?.config?.defaultCommissionRate ?? 5}%) :</span>
+                    <strong className="text-purple-300">
+                      {(selectedLead.commissionAmount ?? 0).toLocaleString('fr-FR')} FCFA
+                    </strong>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1.5">
+                    <button
+                      onClick={() => openConvertModal(selectedLead)}
+                      className="flex-1 bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold py-1.5 rounded-xl border border-emerald-500/30 text-xs"
+                    >
+                      Ajuster le montant encaissé
+                    </button>
+                    <button
+                      onClick={() => handleRevertToProspect(selectedLead.id)}
+                      className="px-2.5 py-1.5 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 rounded-xl border border-rose-500/30 text-[11px]"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-[11px] text-slate-300">
+                    Basculez ce prospect au statut <strong>Client</strong> dès réception du paiement et validez le chiffre d'affaires réel.
+                  </p>
+                  <button
+                    onClick={() => openConvertModal(selectedLead)}
+                    className="w-full flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold py-2.5 rounded-xl shadow-lg shadow-emerald-500/20 transition-all"
+                  >
+                    <BadgeCheck className="w-4 h-4" />
+                    <span>Convertir en Client & Valider le montant</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
             {/* Score et Statut */}
             <div className="glass-panel p-4 rounded-2xl border border-slate-800 space-y-2">
               <div className="flex justify-between items-center">
@@ -761,7 +1205,7 @@ export const Leads: React.FC = () => {
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-slate-400">Statut :</span>
-                {getStatusBadge(selectedLead.leadStatus)}
+                {getStatusBadge(selectedLead.leadStatus, selectedLead)}
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-slate-400">Prochaine étape :</span>
@@ -994,6 +1438,161 @@ export const Leads: React.FC = () => {
                 <span>{sendingFollowUp ? 'Programmation...' : followUpWhen ? 'Programmer la relance' : 'Envoyer la relance'}</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modale de Conversion « Prospect » -> « Client » & Validation du Montant Encaissé */}
+      {convertModalLead && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111b21] border border-emerald-500/40 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">
+                  Validation de Vente & Commission
+                </span>
+                <h3 className="text-base font-extrabold text-white flex items-center gap-2 mt-0.5">
+                  <BadgeCheck className="w-5 h-5 text-emerald-400" />
+                  <span>Convertir {getLeadDisplayName(convertModalLead)} en Client</span>
+                </h3>
+              </div>
+              <button onClick={() => setConvertModalLead(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmConvertClient} className="space-y-4 text-xs">
+              {/* Rappel du budget / montant initialement estimé */}
+              <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 grid grid-cols-2 gap-3">
+                <div>
+                  <span className="text-[10px] text-slate-400 block">Offre sélectionnée</span>
+                  <strong className="text-emerald-300">{convertModalLead.recommendedOffer || 'Séjour ICT'}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 block">Budget / Montant estimé initial</span>
+                  <strong className="text-amber-300">
+                    {convertModalLead.estimatedAmount
+                      ? `${convertModalLead.estimatedAmount.toLocaleString('fr-FR')} FCFA`
+                      : convertModalLead.quotedPrice || convertModalLead.budget || 'Non chiffré'}
+                  </strong>
+                </div>
+              </div>
+
+              {/* Montant réellement encaissé */}
+              <div>
+                <label className="text-xs text-white font-bold block mb-1.5">
+                  Montant réellement encaissé validé (en FCFA) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  step={500}
+                  value={convertClosedAmount}
+                  onChange={(e) => setConvertClosedAmount(e.target.value)}
+                  placeholder="Ex: 60000"
+                  className="w-full bg-slate-950 border border-emerald-500/50 rounded-xl px-3.5 py-2.5 text-sm font-extrabold text-white focus:border-emerald-400 focus:outline-none"
+                  autoFocus
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Confirmez ou ajustez le chiffre d'affaires réel payé par le client par rapport au budget estimé.
+                </p>
+              </div>
+
+              {/* Calcul automatique de la commission en direct */}
+              {(() => {
+                const parsedAmt = parseInt(String(convertClosedAmount || '0').replace(/\D/g, ''), 10) || 0;
+                const selectedCloserObj = closersList?.find((c) => c.id === convertCloserId);
+                const rate =
+                  selectedCloserObj?.customCommissionRate ??
+                  closersPerf?.config?.defaultCommissionRate ??
+                  5;
+                const comm = Math.round(parsedAmt * (rate / 100));
+                return (
+                  <div className="p-3.5 rounded-xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-between">
+                    <div>
+                      <span className="text-[11px] font-bold text-purple-300 block">
+                        Commission Closer calculée automatiquement ({rate}%)
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        Ajoutée en temps réel au tableau de bord du closer
+                      </span>
+                    </div>
+                    <span className="text-base font-black text-purple-200">
+                      {comm.toLocaleString('fr-FR')} FCFA
+                    </span>
+                  </div>
+                );
+              })()}
+
+              {/* Attribution Closer (visible pour Admin) */}
+              {isAdmin && (
+                <div>
+                  <label className="text-xs text-slate-300 font-semibold block mb-1">
+                    Closer responsable de la vente
+                  </label>
+                  <select
+                    value={convertCloserId}
+                    onChange={(e) => setConvertCloserId(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="">— Aucun closer spécifique (Vente directe) —</option>
+                    {closersList?.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-slate-300 font-semibold block mb-1">
+                    Mode / Référence de paiement
+                  </label>
+                  <input
+                    type="text"
+                    value={convertPaymentRef}
+                    onChange={(e) => setConvertPaymentRef(e.target.value)}
+                    placeholder="Ex: Orange Money / MTN / Espèces"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-300 font-semibold block mb-1">
+                    Note de validation
+                  </label>
+                  <input
+                    type="text"
+                    value={convertNotes}
+                    onChange={(e) => setConvertNotes(e.target.value)}
+                    placeholder="Acompte ou solde réglé..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setConvertModalLead(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={convertingClient}
+                  className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-extrabold shadow-lg shadow-emerald-500/20"
+                >
+                  <BadgeCheck className="w-4 h-4" />
+                  <span>
+                    {convertingClient ? 'Validation en cours...' : 'Valider le paiement & Convertir en Client'}
+                  </span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

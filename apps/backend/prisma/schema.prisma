@@ -48,6 +48,15 @@ model Lead {
   hubspotSyncStatus     String    @default("pending") // pending | synced | failed
   hubspotLastError      String?
 
+  // ── Module Closing, Conversion Client & Commissions ──
+  isClient              Boolean   @default(false) // Prospect officiellement converti en Client payant
+  convertedAt           DateTime?
+  convertedById         String?
+  closedAmount          Int?      // Montant réellement encaissé validé en FCFA
+  commissionRate        Float?    // Taux de commission appliqué lors de la vente (ex: 5.0 pour 5%)
+  commissionAmount      Int?      // Montant de la commission acquise par le closer en FCFA
+  paymentReference      String?   // Mode ou référence de paiement lors de la conversion
+
   // ── Module de relance ──
   optOut                Boolean   @default(false) // Le prospect a demandé à ne plus être contacté (STOP)
   optOutAt              DateTime?
@@ -139,13 +148,17 @@ model Message {
 }
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String
-  name         String
-  role         String   @default("agent") // admin | agent
-  createdAt    DateTime @default(now())
-  leads        Lead[]
+  id                   String    @id @default(cuid())
+  email                String    @unique
+  passwordHash         String
+  name                 String
+  role                 String    @default("agent") // admin | agent (closer)
+  isActive             Boolean   @default(true)    // Actif pour recevoir des leads à tour de rôle
+  customCommissionRate Float?                      // Taux de commission spécifique (si différent du taux global)
+  specialtyOffers      String[]  @default([])      // Critères d'offres dédiées (optionnel)
+  lastAssignedAt       DateTime?                   // Horodatage dernière attribution automatique (round-robin)
+  createdAt            DateTime  @default(now())
+  leads                Lead[]
 }
 
 model AuditLog {
