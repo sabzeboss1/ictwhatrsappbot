@@ -337,12 +337,13 @@ export class FollowUpsService {
     return prisma.followUp.updateMany({ where: { id, status: 'pending' }, data: { status: 'cancelled', error: 'Annulée manuellement' } });
   }
 
-  public async list(params: { status?: string; leadId?: string; page?: number; limit?: number }) {
+  public async list(params: { status?: string; leadId?: string; assignedAgentId?: string; page?: number; limit?: number }) {
     const page = Math.max(params.page || 1, 1);
     const limit = Math.min(Math.max(params.limit || 25, 1), 100);
     const where: any = {};
     if (params.status) where.status = params.status;
     if (params.leadId) where.leadId = params.leadId;
+    if (params.assignedAgentId) where.lead = { assignedAgentId: params.assignedAgentId };
     const [total, data] = await Promise.all([
       prisma.followUp.count({ where }),
       prisma.followUp.findMany({
@@ -355,6 +356,7 @@ export class FollowUpsService {
             select: {
               id: true, phone: true, realPhone: true, firstName: true, lastName: true,
               recommendedOffer: true, leadStatus: true, qualificationScore: true, lastInboundAt: true, optOut: true,
+              assignedAgentId: true,
             },
           },
         },
@@ -363,12 +365,13 @@ export class FollowUpsService {
     return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
   }
 
-  /** Leads qui seront relancés automatiquement prochainement (aperçu de la file). */
-  public async upcomingAuto(limit = 50) {
+  /** Leads qui seront relancés automatiquement prochainement (aperçu de la file, filtré par closer si fourni). */
+  public async upcomingAuto(limit = 50, assignedAgentId?: string) {
     const s = await getFollowUpSettings();
     if (!s.autoEnabled) return [];
     const leads = await prisma.lead.findMany({
       where: {
+        ...(assignedAgentId ? { assignedAgentId } : {}),
         optOut: false,
         followUpPaused: false,
         followUpCount: { lt: s.steps.length },
@@ -394,17 +397,18 @@ export class FollowUpsService {
       }));
   }
 
-  public async stats() {
+  public async stats(assignedAgentId?: string) {
     const since24h = new Date(Date.now() - 86_400_000);
     const since30d = new Date(Date.now() - 30 * 86_400_000);
     const s = await getFollowUpSettings();
+    const leadFilter = assignedAgentId ? { lead: { assignedAgentId } } : {};
     const [pending, sent24h, failed24h, optOuts, sent30d] = await Promise.all([
-      prisma.followUp.count({ where: { status: 'pending' } }),
-      prisma.followUp.count({ where: { status: 'sent', sentAt: { gte: since24h } } }),
-      prisma.followUp.count({ where: { status: 'failed', updatedAt: { gte: since24h } } }),
-      prisma.lead.count({ where: { optOut: true } }),
+      prisma.followUp.count({ where: { status: 'pending', ...leadFilter } }),
+      prisma.followUp.count({ where: { status: 'sent', sentAt: { gte: since24h }, ...leadFilter } }),
+      prisma.followUp.count({ where: { status: 'failed', updatedAt: { gte: since24h }, ...leadFilter } }),
+      prisma.lead.count({ where: { optOut: true, ...(assignedAgentId ? { assignedAgentId } : {}) } }),
       prisma.followUp.findMany({
-        where: { status: 'sent', sentAt: { gte: since30d } },
+        where: { status: 'sent', sentAt: { gte: since30d }, ...leadFilter },
         select: { sentAt: true, lead: { select: { lastInboundAt: true } } },
       }),
     ]);

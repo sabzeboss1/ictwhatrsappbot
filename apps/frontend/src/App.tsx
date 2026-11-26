@@ -67,7 +67,14 @@ export const App: React.FC = () => {
               <Route path="leads" element={<Leads />} />
               <Route path="leads/:id" element={<LeadDetail />} />
               <Route path="followups" element={<FollowUps />} />
-              <Route path="simulator" element={<Simulator />} />
+              <Route
+                path="simulator"
+                element={
+                  <ProtectedRoute requireAdmin>
+                    <Simulator />
+                  </ProtectedRoute>
+                }
+              />
               <Route
                 path="settings"
                 element={

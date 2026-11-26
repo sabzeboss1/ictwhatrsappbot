@@ -28,11 +28,17 @@ export async function conversationsRoutes(fastify: FastifyInstance) {
       return reply.send(leadsWithLastMessage);
     });
 
-    // Historique complet des messages d'un lead
+    // Historique complet des messages d'un lead (vérifie l'appartenance au portefeuille si closer)
     protectedRoutes.get(
       '/api/conversations/:leadId/messages',
       async (request: FastifyRequest<{ Params: { leadId: string }; Querystring: { limit?: string; before?: string } }>, reply: FastifyReply) => {
         const { leadId } = request.params;
+        if (request.user?.role !== 'admin') {
+          const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { assignedAgentId: true } });
+          if (!lead || lead.assignedAgentId !== request.user?.userId) {
+            return reply.status(403).send({ error: 'Accès refusé : cette conversation ne fait pas partie de votre portefeuille.' });
+          }
+        }
         const limit = Math.min(Math.max(Number(request.query.limit) || 50, 1), 100);
 
         const messages = await prisma.message.findMany({

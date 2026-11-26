@@ -70,6 +70,10 @@ export const Layout: React.FC = () => {
     socket.on('disconnect', handleDisconnect);
 
     socket.on('lead:alert', (payload) => {
+      // Un closer ne reçoit que les alertes prioritaires de son propre portefeuille attribué
+      if (!isAdmin && payload?.lead?.assignedAgentId !== user?.id) {
+        return;
+      }
       setActiveAlert(payload);
     });
 
@@ -78,19 +82,19 @@ export const Layout: React.FC = () => {
       socket.off('disconnect', handleDisconnect);
       socket.off('lead:alert');
     };
-  }, []);
+  }, [isAdmin, user?.id]);
 
   const navLinks = [
     {
       to: '/',
-      label: "Vue d'ensemble",
+      label: isAdmin ? "Vue d'ensemble" : 'Mon Tableau de Bord',
       icon: LayoutDashboard,
       badge: null,
       adminOnly: false,
     },
     {
       to: '/conversations',
-      label: 'Conversations',
+      label: isAdmin ? 'Conversations' : 'Mes Conversations',
       icon: MessageSquare,
       badge: 'Live',
       badgeColor: 'bg-emerald-500/20 text-emerald-400',
@@ -98,14 +102,14 @@ export const Layout: React.FC = () => {
     },
     {
       to: '/leads',
-      label: 'Leads & Prospects',
+      label: isAdmin ? 'Leads & Prospects' : 'Mon Portefeuille Leads',
       icon: Users,
       badge: null,
       adminOnly: false,
     },
     {
       to: '/followups',
-      label: 'Relances Clients',
+      label: isAdmin ? 'Relances Clients' : 'Mes Relances',
       icon: BellRing,
       badge: 'Anti-Ban',
       badgeColor: 'bg-emerald-500/20 text-emerald-400',
@@ -117,7 +121,7 @@ export const Layout: React.FC = () => {
       icon: Smartphone,
       badge: 'Test',
       badgeColor: 'bg-amber-500/20 text-amber-400',
-      adminOnly: false,
+      adminOnly: true,
     },
     {
       to: '/settings',
@@ -183,14 +187,18 @@ export const Layout: React.FC = () => {
           </nav>
         </div>
 
-        {/* Bouton rapide état WhatsApp + Profil utilisateur */}
+        {/* Bouton rapide état WhatsApp (cliquable uniquement par l'Admin) + Profil utilisateur */}
         <div className="p-3 border-t border-slate-800/80 bg-slate-900/40 space-y-2">
           <button
-            onClick={() => setWhatsAppModalOpen(true)}
+            onClick={() => {
+              if (isAdmin) setWhatsAppModalOpen(true);
+            }}
             className={`w-full p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between transition-all ${
+              !isAdmin ? 'cursor-default ' : ''
+            }${
               whatsAppConnected
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
-                : 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
             }`}
           >
             <div className="flex items-center gap-2">
@@ -201,7 +209,7 @@ export const Layout: React.FC = () => {
               ></span>
               <span>{whatsAppConnected ? 'WhatsApp Connecté' : 'WhatsApp Déconnecté'}</span>
             </div>
-            <QrCode className="w-3.5 h-3.5 opacity-80" />
+            {isAdmin && <QrCode className="w-3.5 h-3.5 opacity-80" />}
           </button>
 
           <div className="flex items-center justify-between p-2 rounded-xl">
@@ -211,8 +219,8 @@ export const Layout: React.FC = () => {
               </div>
               <div className="truncate">
                 <p className="text-xs font-semibold text-white truncate">{user?.name || 'Utilisateur'}</p>
-                <p className="text-[10px] text-slate-400 capitalize">
-                  {user?.role === 'admin' ? 'Administrateur' : 'Conseiller'}
+                <p className="text-[10px] text-emerald-400 font-semibold">
+                  {user?.role === 'admin' ? 'Administrateur' : 'Closer Commercial'}
                 </p>
               </div>
             </div>
@@ -289,20 +297,22 @@ export const Layout: React.FC = () => {
             </div>
 
             <div className="space-y-3 pt-4 border-t border-slate-800">
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setWhatsAppModalOpen(true);
-                }}
-                className={`w-full p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between ${
-                  whatsAppConnected
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                }`}
-              >
-                <span>{whatsAppConnected ? '🟢 WhatsApp Connecté' : '🔴 Connecter WhatsApp'}</span>
-                <QrCode className="w-4 h-4" />
-              </button>
+              {isAdmin && (
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setWhatsAppModalOpen(true);
+                  }}
+                  className={`w-full p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between ${
+                    whatsAppConnected
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                  }`}
+                >
+                  <span>{whatsAppConnected ? '🟢 WhatsApp Connecté' : '🔴 Connecter WhatsApp'}</span>
+                  <QrCode className="w-4 h-4" />
+                </button>
+              )}
 
               <button
                 onClick={logout}
@@ -352,26 +362,33 @@ export const Layout: React.FC = () => {
             </div>
           </div>
 
-          {/* Bouton d'accès direct WhatsApp Connect */}
+          {/* Bouton d'accès direct WhatsApp Connect (Modale réservée à l'Admin) */}
           <div className="flex items-center space-x-2 sm:space-x-3">
-            <button
-              onClick={() => setWhatsAppModalOpen(true)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
-                whatsAppConnected
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
-                  : 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20'
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  whatsAppConnected ? 'bg-emerald-400' : 'bg-rose-500 animate-ping'
+            {isAdmin ? (
+              <button
+                onClick={() => setWhatsAppModalOpen(true)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                  whatsAppConnected
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20'
                 }`}
-              ></span>
-              <span className="hidden sm:inline">
-                {whatsAppConnected ? 'WhatsApp Prêt' : 'Lier WhatsApp (QR)'}
-              </span>
-              <span className="sm:hidden">WhatsApp</span>
-            </button>
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    whatsAppConnected ? 'bg-emerald-400' : 'bg-rose-500 animate-ping'
+                  }`}
+                ></span>
+                <span className="hidden sm:inline">
+                  {whatsAppConnected ? 'WhatsApp Prêt' : 'Lier WhatsApp (QR)'}
+                </span>
+                <span className="sm:hidden">WhatsApp</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                <span>Espace Closer : {user?.name}</span>
+              </div>
+            )}
           </div>
         </header>
 

@@ -16,17 +16,25 @@ export async function followUpsRoutes(fastify: FastifyInstance) {
 
     r.get('/api/followups', async (request: FastifyRequest) => {
       const q: any = request.query || {};
+      const isCloser = request.user?.role !== 'admin';
       return followUpsService.list({
         status: q.status || undefined,
         leadId: q.leadId || undefined,
+        assignedAgentId: isCloser ? request.user?.userId : undefined,
         page: q.page ? parseInt(q.page) : 1,
         limit: q.limit ? parseInt(q.limit) : 25,
       });
     });
 
-    r.get('/api/followups/stats', async () => followUpsService.stats());
+    r.get('/api/followups/stats', async (request: FastifyRequest) => {
+      const isCloser = request.user?.role !== 'admin';
+      return followUpsService.stats(isCloser ? request.user?.userId : undefined);
+    });
 
-    r.get('/api/followups/upcoming', async () => followUpsService.upcomingAuto(50));
+    r.get('/api/followups/upcoming', async (request: FastifyRequest) => {
+      const isCloser = request.user?.role !== 'admin';
+      return followUpsService.upcomingAuto(50, isCloser ? request.user?.userId : undefined);
+    });
 
     // Les conseillers peuvent lire les modèles (pour la relance manuelle), seuls les admins modifient
     r.get('/api/followups/settings', async () => getFollowUpSettings());

@@ -115,14 +115,14 @@ export async function leadsRoutes(fastify: FastifyInstance) {
       return reply.send(buf);
     });
 
-    // Détail d'un lead avec messages (vérifie le portefeuille si closer)
+    // Détail d'un lead avec messages (visibilité strictement restreinte au portefeuille du closer)
     protectedRoutes.get('/api/leads/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const lead = await leadsService.getLeadById(request.params.id);
       if (!lead) {
         return reply.status(404).send({ error: 'Lead non trouvé' });
       }
-      if (request.user?.role !== 'admin' && lead.assignedAgentId && lead.assignedAgentId !== request.user?.userId) {
-        return reply.status(403).send({ error: 'Ce prospect est attribué à un autre closer.' });
+      if (request.user?.role !== 'admin' && lead.assignedAgentId !== request.user?.userId) {
+        return reply.status(403).send({ error: 'Accès refusé : ce prospect ne fait pas partie de votre portefeuille.' });
       }
       return reply.send(lead);
     });
@@ -148,8 +148,8 @@ export async function leadsRoutes(fastify: FastifyInstance) {
         if (!lead) {
           return reply.status(404).send({ error: 'Prospect introuvable' });
         }
-        if (request.user?.role !== 'admin' && lead.assignedAgentId && lead.assignedAgentId !== request.user?.userId) {
-          return reply.status(403).send({ error: 'Ce prospect appartient au portefeuille d’un autre closer.' });
+        if (request.user?.role !== 'admin' && lead.assignedAgentId !== request.user?.userId) {
+          return reply.status(403).send({ error: 'Ce prospect ne fait pas partie de votre portefeuille.' });
         }
 
         const body = (request.body as any) || {};
@@ -236,6 +236,14 @@ export async function leadsRoutes(fastify: FastifyInstance) {
 
     // Mise à jour d'un lead (statut, assignation, nextStep, bascule IA, coordonnées, critères de closing, notes)
     protectedRoutes.patch('/api/leads/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const isCloser = request.user?.role !== 'admin';
+      if (isCloser) {
+        const existing = await prisma.lead.findUnique({ where: { id: request.params.id }, select: { assignedAgentId: true } });
+        if (!existing || existing.assignedAgentId !== request.user?.userId) {
+          return reply.status(403).send({ error: 'Accès refusé : ce prospect ne fait pas partie de votre portefeuille.' });
+        }
+      }
+
       const {
         leadStatus,
         nextStep,
@@ -262,7 +270,8 @@ export async function leadsRoutes(fastify: FastifyInstance) {
         {
           leadStatus,
           nextStep,
-          assignedAgentId,
+          // Un closer ne peut pas réassigner un prospect à un autre closer
+          assignedAgentId: isCloser ? undefined : assignedAgentId,
           conversationStage,
           aiDisabled,
           realPhone,

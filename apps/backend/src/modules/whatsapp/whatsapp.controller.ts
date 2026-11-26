@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { env } from '../../config/env.js';
 import { whatsAppService } from './whatsapp.service.js';
+import { authenticate, requireRole } from '../../plugins/auth.js';
 
 export async function whatsappRoutes(fastify: FastifyInstance) {
   // Webhook Evolution API
@@ -191,40 +192,57 @@ export async function whatsappRoutes(fastify: FastifyInstance) {
 
   // Routes d'administration de l'instance WhatsApp
   fastify.register(async (protectedRoutes) => {
-    // État de l'instance WhatsApp
-    protectedRoutes.get('/api/whatsapp/status', async (request: FastifyRequest, reply: FastifyReply) => {
+    protectedRoutes.addHook('preHandler', authenticate);
+
+    // État de l'instance WhatsApp (lecture seule accessible aux closers et admins)
+    protectedRoutes.get('/api/whatsapp/status', async (_request: FastifyRequest, reply: FastifyReply) => {
       const status = await whatsAppService.getInstanceStatus();
       return reply.send(status);
     });
 
-    // Demande de connexion (génération du QR Code et configuration webhook)
-    protectedRoutes.post('/api/whatsapp/connect', async (request: FastifyRequest, reply: FastifyReply) => {
-      const host = request.headers.origin || request.headers.host;
-      const baseUrl = host ? (host.startsWith('http') ? host : `https://${host}`) : undefined;
-      const result = await whatsAppService.connectInstance(baseUrl);
-      return reply.send(result);
-    });
+    // Demande de connexion QR Code (Admin uniquement)
+    protectedRoutes.post(
+      '/api/whatsapp/connect',
+      { preHandler: [requireRole(['admin'])] },
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        const host = request.headers.origin || request.headers.host;
+        const baseUrl = host ? (host.startsWith('http') ? host : `https://${host}`) : undefined;
+        const result = await whatsAppService.connectInstance(baseUrl);
+        return reply.send(result);
+      }
+    );
 
-    // Déconnexion de l'instance
-    protectedRoutes.post('/api/whatsapp/disconnect', async (request: FastifyRequest, reply: FastifyReply) => {
-      const result = await whatsAppService.disconnectInstance();
-      return reply.send(result);
-    });
+    // Déconnexion de l'instance (Admin uniquement — un closer ne peut jamais déconnecter WhatsApp)
+    protectedRoutes.post(
+      '/api/whatsapp/disconnect',
+      { preHandler: [requireRole(['admin'])] },
+      async (_request: FastifyRequest, reply: FastifyReply) => {
+        const result = await whatsAppService.disconnectInstance();
+        return reply.send(result);
+      }
+    );
 
-    // Forcer la reconfiguration du webhook (Docker interne)
-    protectedRoutes.post('/api/whatsapp/fix-webhook', async (request: FastifyRequest, reply: FastifyReply) => {
-      const ok = await whatsAppService.ensureWebhookConfigured();
-      return reply.send({
-        success: ok,
-        webhookUrl: 'http://backend:3001/webhooks/whatsapp',
-        message: ok
-          ? 'Webhook reconfiguré avec succès vers le backend Docker interne.'
-          : 'Échec de la reconfiguration du webhook. Vérifiez les logs.',
-      });
-    });
+    // Forcer la reconfiguration du webhook (Admin uniquement)
+    protectedRoutes.post(
+      '/api/whatsapp/fix-webhook',
+      { preHandler: [requireRole(['admin'])] },
+      async (_request: FastifyRequest, reply: FastifyReply) => {
+        const ok = await whatsAppService.ensureWebhookConfigured();
+        return reply.send({
+          success: ok,
+          webhookUrl: 'http://backend:3001/webhooks/whatsapp',
+          message: ok
+            ? 'Webhook reconfiguré avec succès vers le backend Docker interne.'
+            : 'Échec de la reconfiguration du webhook. Vérifiez les logs.',
+        });
+      }
+    );
 
-    // Diagnostic du webhook actuel
-    protectedRoutes.get('/api/whatsapp/debug-webhook', async (request: FastifyRequest, reply: FastifyReply) => {
+    // Diagnostic du webhook actuel (Admin uniquement)
+    protectedRoutes.get(
+      '/api/whatsapp/debug-webhook',
+      { preHandler: [requireRole(['admin'])] },
+      async (_request: FastifyRequest, reply: FastifyReply) => {
       try {
         const axios = (await import('axios')).default;
         const res = await axios.get(
