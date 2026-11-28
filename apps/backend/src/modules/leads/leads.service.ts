@@ -4,6 +4,7 @@ import { hubspotService } from '../hubspot/hubspot.service.js';
 import { emitLeadUpdated } from '../../plugins/socketio.js';
 import { followUpsService } from '../followups/followups.service.js';
 import { getFollowUpSettings } from '../followups/followup.settings.js';
+import { closingService } from './closing.service.js';
 
 export interface LeadFilters {
   status?: string;
@@ -167,6 +168,7 @@ export class LeadsService {
       const nextFollowUpAt = pending?.scheduledAt || autoNext || null;
       return {
         ...l,
+        checklist: closingService.computeLeadChecklist(l),
         nextFollowUpAt,
         nextFollowUpType: pending ? 'manual' : autoNext ? 'auto' : null,
         awaitingReply: Boolean(l.lastOutboundAt && (!l.lastInboundAt || l.lastOutboundAt > l.lastInboundAt)),
@@ -227,6 +229,20 @@ export class LeadsService {
             orderBy: { createdAt: 'desc' },
             take: 15,
           },
+          callLogs: {
+            orderBy: { createdAt: 'desc' },
+            take: 25,
+            include: {
+              closer: { select: { id: true, name: true, email: true } },
+            },
+          },
+          closerTasks: {
+            orderBy: [{ status: 'asc' }, { dueAt: 'asc' }],
+            take: 25,
+            include: {
+              closer: { select: { id: true, name: true, email: true } },
+            },
+          },
         },
       }),
       getFollowUpSettings(),
@@ -251,6 +267,7 @@ export class LeadsService {
 
     return {
       ...lead,
+      checklist: closingService.computeLeadChecklist(lead),
       objectionsList: parsedObjections,
       nextFollowUpAt: pendingFollowUp?.scheduledAt || autoNext || null,
       nextFollowUpType: pendingFollowUp ? 'manual' : autoNext ? 'auto' : null,
@@ -320,6 +337,10 @@ export class LeadsService {
     });
 
     emitLeadUpdated(updated);
+
+    if (cleanData.assignedAgentId) {
+      closingService.ensureInitialCloserTask(id, cleanData.assignedAgentId).catch(() => undefined);
+    }
 
     // Synchronisation automatique HubSpot si les coordonnées ou le statut changent
     if (

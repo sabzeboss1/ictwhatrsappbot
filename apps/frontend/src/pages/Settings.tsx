@@ -83,12 +83,14 @@ export const Settings: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'agent' | 'admin'>('agent');
+  const [closerSegment, setCloserSegment] = useState<'GENERAL' | 'B2B_ONLY' | 'SPECIFIC_OFFERS'>('GENERAL');
   const [customCommissionRate, setCustomCommissionRate] = useState('');
   const [specialtyOffers, setSpecialtyOffers] = useState('');
   const [creatingUser, setCreatingUser] = useState(false);
   const [userMsg, setUserMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [editingUser, setEditingUser] = useState<any | null>(null);
   const [editUserPassword, setEditUserPassword] = useState('');
+  const [editUserSegment, setEditUserSegment] = useState<'GENERAL' | 'B2B_ONLY' | 'SPECIFIC_OFFERS'>('GENERAL');
   const [editUserRate, setEditUserRate] = useState('');
   const [editUserOffers, setEditUserOffers] = useState('');
 
@@ -670,6 +672,7 @@ export const Settings: React.FC = () => {
         email,
         password,
         role,
+        closerSegment,
         customCommissionRate: customCommissionRate.trim() !== '' ? Number(customCommissionRate) : null,
         specialtyOffers: specialtyOffers
           .split(',')
@@ -680,6 +683,7 @@ export const Settings: React.FC = () => {
       setName('');
       setEmail('');
       setPassword('');
+      setCloserSegment('GENERAL');
       setCustomCommissionRate('');
       setSpecialtyOffers('');
       queryClient.invalidateQueries({ queryKey: ['users'] });
@@ -769,6 +773,7 @@ export const Settings: React.FC = () => {
         name: editingUser.name,
         email: editingUser.email,
         role: editingUser.role,
+        closerSegment: editUserSegment,
         password: editUserPassword.trim() || undefined,
         customCommissionRate: editUserRate.trim() === '' ? null : Number(editUserRate),
         specialtyOffers: editUserOffers
@@ -2130,11 +2135,26 @@ export const Settings: React.FC = () => {
 
             <div>
               <label className="block text-slate-400 mb-1">
+                Segment d'attribution automatique du Closer
+              </label>
+              <select
+                value={closerSegment}
+                onChange={(e) => setCloserSegment(e.target.value as any)}
+                className="w-full bg-slate-900 border border-emerald-500/40 rounded-xl px-3 py-2 text-white font-semibold focus:outline-none focus:border-emerald-500"
+              >
+                <option value="GENERAL">👥 Généraliste B2C (Particuliers dispatchés à tour de rôle)</option>
+                <option value="B2B_ONLY">🏢 Closer B2B Exclusif (Entreprises, Écoles, ONG, Team Building)</option>
+                <option value="SPECIFIC_OFFERS">🎯 Closer Spécialiste d'Offres Dédiées uniquement</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">
                 Critères d'offres dédiées (optionnel, séparées par virgule)
               </label>
               <input
                 type="text"
-                placeholder="Ex: ILE_EDING, Kribi (vide = toutes offres à tour de rôle)"
+                placeholder="Ex: ILE_EDING, Kribi (vide = toutes offres B2C à tour de rôle)"
                 value={specialtyOffers}
                 onChange={(e) => setSpecialtyOffers(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
@@ -2184,7 +2204,26 @@ export const Settings: React.FC = () => {
                   return (
                     <tr key={u.id} className="hover:bg-slate-800/30">
                       <td className="py-3 px-3">
-                        <div className="font-bold text-white">{u.name}</div>
+                        <div className="font-bold text-white flex items-center gap-1.5">
+                          <span>{u.name}</span>
+                          {u.role === 'agent' && (
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                u.closerSegment === 'B2B_ONLY'
+                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                  : u.closerSegment === 'SPECIFIC_OFFERS'
+                                  ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {u.closerSegment === 'B2B_ONLY'
+                                ? '🏢 B2B Dédié'
+                                : u.closerSegment === 'SPECIFIC_OFFERS'
+                                ? '🎯 Spécialiste Offre'
+                                : '👥 B2C Tour de rôle'}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-400 font-mono">{u.email}</div>
                         {u.specialtyOffers?.length > 0 && (
                           <div className="text-[10px] text-emerald-400 mt-0.5">
@@ -2246,6 +2285,7 @@ export const Settings: React.FC = () => {
                             onClick={() => {
                               setEditingUser({ ...u });
                               setEditUserPassword('');
+                              setEditUserSegment(u.closerSegment || 'GENERAL');
                               setEditUserRate(
                                 u.customCommissionRate !== null && u.customCommissionRate !== undefined
                                   ? String(u.customCommissionRate)
@@ -2347,6 +2387,18 @@ export const Settings: React.FC = () => {
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Segment d'attribution du Closer</label>
+                <select
+                  value={editUserSegment}
+                  onChange={(e) => setEditUserSegment(e.target.value as any)}
+                  className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-2 text-white font-semibold"
+                >
+                  <option value="GENERAL">👥 Généraliste B2C (Particuliers à tour de rôle)</option>
+                  <option value="B2B_ONLY">🏢 Closer B2B Exclusif (Entreprises, Écoles, ONG, Team Building)</option>
+                  <option value="SPECIFIC_OFFERS">🎯 Closer Spécialiste d'Offres Dédiées uniquement</option>
+                </select>
               </div>
               <div>
                 <label className="block text-slate-400 mb-1">Critères d'offres dédiées</label>

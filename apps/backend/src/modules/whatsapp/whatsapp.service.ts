@@ -811,15 +811,17 @@ export class WhatsAppService {
       },
     });
 
-    // Si le prospect n'était pas encore attribué à un closer, l'attribuer automatiquement (avec l'offre identifiée comme critère)
-    if (!updatedLead.assignedAgentId) {
-      const assignedId = await closingService.assignNextCloserToLead(
-        updatedLead.id,
-        updatedLead.recommendedOffer || updatedLead.campaign
-      );
-      if (assignedId) {
-        updatedLead.assignedAgentId = assignedId;
-      }
+    // Attribution ou ré-orientation automatique vers le bon closer :
+    // - si le prospect devient B2B (Entreprise, École, Team Building) -> orienté vers le Closer B2B
+    // - s'il choisit une offre dédiée à un closer spécifique -> orienté vers ce Closer
+    // - sinon -> dispatché à tour de rôle entre les autres closers généralistes
+    const assignedId = await closingService.assignNextCloserToLead(
+      updatedLead.id,
+      updatedLead.recommendedOffer || updatedLead.campaign,
+      { allowReassignOnQualification: true }
+    );
+    if (assignedId) {
+      updatedLead.assignedAgentId = assignedId;
     }
 
     // Sauvegarde du message de réponse sortant

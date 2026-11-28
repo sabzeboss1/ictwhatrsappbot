@@ -23,6 +23,7 @@ import { catalogRoutes } from './modules/catalog/catalog.controller.js';
 import { catalogService } from './modules/catalog/catalog.service.js';
 import { followUpsRoutes } from './modules/followups/followups.controller.js';
 import { followUpsService } from './modules/followups/followups.service.js';
+import { closingService } from './modules/leads/closing.service.js';
 
 const fastify = Fastify({
   bodyLimit: 35 * 1024 * 1024, // 35 Mo pour l'import de documents PDF de catalogues
@@ -88,6 +89,11 @@ async function bootstrap() {
 
     // Démarrage du planificateur de relances
     followUpsService.start();
+
+    // Planificateur de notifications des tâches To-Do List des closers (toutes les 60s)
+    setInterval(() => {
+      closingService.checkDueTasksAndNotify().catch(() => undefined);
+    }, 60_000);
 
     // Initialisation des catalogues et brochures PDF
     catalogService.ensureDefaultCatalogsExist();

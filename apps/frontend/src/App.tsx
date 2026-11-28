@@ -9,6 +9,8 @@ import { Conversations } from './pages/Conversations';
 import { Leads } from './pages/Leads';
 import { LeadDetail } from './pages/LeadDetail';
 import { FollowUps } from './pages/FollowUps';
+import { Tasks } from './pages/Tasks';
+import { Reports } from './pages/Reports';
 import { Settings } from './pages/Settings';
 import { Simulator } from './pages/Simulator';
 
@@ -66,6 +68,8 @@ export const App: React.FC = () => {
               <Route path="conversations" element={<Conversations />} />
               <Route path="leads" element={<Leads />} />
               <Route path="leads/:id" element={<LeadDetail />} />
+              <Route path="tasks" element={<Tasks />} />
+              <Route path="reports" element={<Reports />} />
               <Route path="followups" element={<FollowUps />} />
               <Route
                 path="simulator"

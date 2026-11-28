@@ -56,6 +56,10 @@ model Lead {
   commissionRate        Float?    // Taux de commission appliqué lors de la vente (ex: 5.0 pour 5%)
   commissionAmount      Int?      // Montant de la commission acquise par le closer en FCFA
   paymentReference      String?   // Mode ou référence de paiement lors de la conversion
+  closingChecklist      Json?     // Checklist guidée des 6 étapes de prospection vers la vente
+  lastCallAt            DateTime? // Date du dernier appel passé par le closer
+  lastCallOutcome       String?   // Résultat du dernier appel
+  callsCount            Int       @default(0) // Nombre total d'appels passés sur ce prospect
 
   // ── Module de relance ──
   optOut                Boolean   @default(false) // Le prospect a demandé à ne plus être contacté (STOP)
@@ -72,7 +76,49 @@ model Lead {
   messages              Message[]
   followUps             FollowUp[]
   commercialRequests    CommercialRequest[]
+  callLogs              CallLog[]
+  closerTasks           CloserTask[]
   assignedAgent         User?     @relation(fields: [assignedAgentId], references: [id])
+}
+
+model CallLog {
+  id              String    @id @default(cuid())
+  leadId          String
+  lead            Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  closerId        String?
+  closer          User?     @relation(fields: [closerId], references: [id], onDelete: SetNull)
+  channel         String    @default("CALL_OUTBOUND") // CALL_OUTBOUND | WHATSAPP_CALL | CALL_INBOUND | MEETING | NOTE
+  outcome         String    @default("ANSWERED_INTERESTED") // ANSWERED_INTERESTED | ANSWERED_CALLBACK | ANSWERED_OBJECTION | NO_ANSWER | UNREACHABLE | CLOSED_WON | CLOSED_LOST
+  durationSec     Int?      // Durée approximative en secondes (optionnel)
+  summary         String    // Compte-rendu de l'appel / de la communication
+  nextCallbackAt  DateTime? // Date et heure programmées pour le prochain rappel
+  createdAt       DateTime  @default(now())
+
+  @@index([leadId, createdAt])
+  @@index([closerId, createdAt])
+}
+
+model CloserTask {
+  id              String    @id @default(cuid())
+  leadId          String
+  lead            Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  closerId        String?
+  closer          User?     @relation(fields: [closerId], references: [id], onDelete: SetNull)
+  title           String
+  description     String?
+  type            String    @default("CALL_BACK") // FIRST_CALL | CALL_BACK | SEND_QUOTE | HANDLE_OBJECTION | FOLLOW_UP_PAYMENT | CUSTOM
+  priority        String    @default("MEDIUM")    // HIGH | MEDIUM | LOW
+  status          String    @default("TODO")      // TODO | DONE | CANCELLED
+  dueAt           DateTime
+  completedAt     DateTime?
+  notifiedAt      DateTime? // Horodatage de notification temps réel envoyée au closer
+  isRead          Boolean   @default(false)
+  createdById     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([closerId, status, dueAt])
+  @@index([leadId, status])
 }
 
 model CommercialRequest {
@@ -153,12 +199,15 @@ model User {
   passwordHash         String
   name                 String
   role                 String    @default("agent") // admin | agent (closer)
-  isActive             Boolean   @default(true)    // Actif pour recevoir des leads à tour de rôle
+  isActive             Boolean      @default(true)    // Actif pour recevoir des leads à tour de rôle
+  closerSegment        String       @default("GENERAL") // GENERAL (B2C à tour de rôle) | B2B_ONLY (Clients B2B à part) | SPECIFIC_OFFERS (Offres dédiées)
   customCommissionRate Float?                      // Taux de commission spécifique (si différent du taux global)
   specialtyOffers      String[]  @default([])      // Critères d'offres dédiées (optionnel)
   lastAssignedAt       DateTime?                   // Horodatage dernière attribution automatique (round-robin)
-  createdAt            DateTime  @default(now())
+  createdAt            DateTime     @default(now())
   leads                Lead[]
+  callLogs             CallLog[]
+  closerTasks          CloserTask[]
 }
 
 model AuditLog {

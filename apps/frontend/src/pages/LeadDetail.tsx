@@ -22,6 +22,11 @@ import {
   Ban,
   BadgeCheck,
   Award,
+  PhoneCall,
+  CheckSquare,
+  CheckCircle2,
+  Clock,
+  Plus,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth-context';
@@ -42,6 +47,19 @@ export const LeadDetail: React.FC = () => {
   const [convertPaymentRef, setConvertPaymentRef] = useState('');
   const [convertCloserId, setConvertCloserId] = useState('');
   const [convertingClient, setConvertingClient] = useState(false);
+
+  // Modale de suivi d'appel & communication
+  const [showCallModal, setShowCallModal] = useState(false);
+  const [callChannel, setCallChannel] = useState('CALL_OUTBOUND');
+  const [callOutcome, setCallOutcome] = useState('ANSWERED_INTERESTED');
+  const [callSummary, setCallSummary] = useState('');
+  const [callNextCallback, setCallNextCallback] = useState('');
+  const [savingCall, setSavingCall] = useState(false);
+
+  // Ajout rapide d'une tâche dans la To-Do List de ce prospect
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskDueAt, setNewTaskDueAt] = useState('');
+  const [addingTask, setAddingTask] = useState(false);
 
   // Critères de closing éditables
   const [editOffer, setEditOffer] = useState('');
@@ -133,6 +151,79 @@ export const LeadDetail: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['stats-closers'] });
     } catch (err: any) {
       alert(err.response?.data?.error || 'Erreur');
+    }
+  };
+
+  const handleSaveCall = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id) return;
+    setSavingCall(true);
+    try {
+      await api.post(`/api/leads/${id}/calls`, {
+        channel: callChannel,
+        outcome: callOutcome,
+        summary: callSummary.trim() || 'Appel commercial effectué.',
+        nextCallbackAt: callNextCallback || undefined,
+      });
+      setShowCallModal(false);
+      setCallSummary('');
+      setCallNextCallback('');
+      queryClient.invalidateQueries({ queryKey: ['lead', id] });
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['closer-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks-badge'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-overview'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || "Erreur lors de l'enregistrement de l'appel");
+    } finally {
+      setSavingCall(false);
+    }
+  };
+
+  const handleToggleChecklistStep = async (stepKey: string, done: boolean) => {
+    if (!id) return;
+    try {
+      await api.patch(`/api/leads/${id}/checklist`, { stepKey, done });
+      queryClient.invalidateQueries({ queryKey: ['lead', id] });
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+    } catch (err: any) {
+      console.error(err);
+    }
+  };
+
+  const handleAddQuickTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id || !newTaskTitle.trim()) return;
+    setAddingTask(true);
+    try {
+      await api.post('/api/tasks', {
+        leadId: id,
+        title: newTaskTitle.trim(),
+        dueAt: newTaskDueAt || undefined,
+        priority: 'HIGH',
+      });
+      setNewTaskTitle('');
+      setNewTaskDueAt('');
+      queryClient.invalidateQueries({ queryKey: ['lead', id] });
+      queryClient.invalidateQueries({ queryKey: ['closer-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks-badge'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Erreur ajout tâche');
+    } finally {
+      setAddingTask(false);
+    }
+  };
+
+  const handleToggleTaskDone = async (task: any) => {
+    try {
+      await api.patch(`/api/tasks/${task.id}`, {
+        status: task.status === 'DONE' ? 'TODO' : 'DONE',
+      });
+      queryClient.invalidateQueries({ queryKey: ['lead', id] });
+      queryClient.invalidateQueries({ queryKey: ['closer-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks-badge'] });
+    } catch (err: any) {
+      console.error(err);
     }
   };
 
@@ -333,6 +424,13 @@ export const LeadDetail: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            onClick={() => setShowCallModal(true)}
+            className="flex items-center gap-2 bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold px-4 py-2.5 rounded-xl text-xs transition-colors shadow-lg shadow-indigo-500/20"
+          >
+            <PhoneCall className="w-4 h-4" />
+            <span>Enregistrer un appel ({lead.callsCount || lead.callLogs?.length || 0})</span>
+          </button>
           {isLeadConverted ? (
             <button
               onClick={openConvertModal}
@@ -416,6 +514,63 @@ export const LeadDetail: React.FC = () => {
           </p>
         </div>
       </div>
+
+      {/* Checklist Guidée de Closing en 6 étapes vers la Vente */}
+      {Array.isArray(lead.checklist) && lead.checklist.length > 0 && (
+        <div className="glass-panel p-5 sm:p-6 rounded-2xl border border-emerald-500/30 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-extrabold text-white uppercase tracking-wider flex items-center gap-2">
+                <CheckSquare className="w-4 h-4 text-emerald-400" />
+                <span>Parcours Closer : To-Do List de Prospection vers la Vente</span>
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Cochez chaque étape clé au fur et à mesure de vos appels et échanges avec le prospect jusqu'au paiement.
+              </p>
+            </div>
+            {(() => {
+              const doneCount = lead.checklist.filter((s: any) => s.done).length;
+              const pct = Math.round((doneCount / lead.checklist.length) * 100);
+              return (
+                <div className="flex items-center gap-3">
+                  <div className="w-32 h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div className="h-full bg-emerald-500 rounded-full transition-all" style={{ width: `${pct}%` }} />
+                  </div>
+                  <span className="text-xs font-extrabold text-emerald-400">
+                    {doneCount}/{lead.checklist.length} ({pct}%)
+                  </span>
+                </div>
+              );
+            })()}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+            {lead.checklist.map((step: any) => (
+              <div
+                key={step.key}
+                onClick={() => handleToggleChecklistStep(step.key, !step.done)}
+                className={`p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-2.5 ${
+                  step.done
+                    ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-100'
+                    : 'bg-slate-900/70 border-slate-800 hover:border-slate-700 text-slate-300'
+                }`}
+              >
+                <div
+                  className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                    step.done ? 'bg-emerald-500 border-emerald-500 text-slate-950' : 'border-slate-600'
+                  }`}
+                >
+                  {step.done && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                </div>
+                <div>
+                  <p className={`font-bold ${step.done ? 'text-emerald-300' : 'text-white'}`}>{step.label}</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{step.description}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Grille principale : Qualification IA, Relances & Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -517,6 +672,133 @@ export const LeadDetail: React.FC = () => {
                 <span>{updating ? 'Sauvegarde...' : 'Enregistrer la fiche closing'}</span>
               </button>
             </div>
+          </div>
+
+          {/* Journal du Suivi d'Appels & Communications + Tâches To-Do du Prospect */}
+          <div className="glass-panel p-6 rounded-2xl border border-indigo-500/30 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                  <PhoneCall className="w-4 h-4 text-indigo-400" />
+                  <span>
+                    Suivi d'Appels & Journal de Communication ({lead.callLogs?.length || 0} appel(s))
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Comptes-rendus des appels téléphoniques et rappels programmés par le closer.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowCallModal(true)}
+                className="flex items-center gap-1.5 bg-indigo-500 hover:bg-indigo-400 text-white font-bold px-3.5 py-2 rounded-xl text-xs shadow-lg shadow-indigo-500/20"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                <span>+ Enregistrer un appel</span>
+              </button>
+            </div>
+
+            {/* Rappels / Tâches To-Do liés à ce prospect */}
+            <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>Rappels & Tâches To-Do sur ce prospect</span>
+                </span>
+              </div>
+
+              {lead.closerTasks?.length > 0 && (
+                <div className="space-y-1.5">
+                  {lead.closerTasks.map((t: any) => {
+                    const isDone = t.status === 'DONE';
+                    return (
+                      <div
+                        key={t.id}
+                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950/80 border border-slate-800"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <button
+                            onClick={() => handleToggleTaskDone(t)}
+                            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                              isDone ? 'bg-emerald-500 border-emerald-500 text-slate-950' : 'border-slate-600'
+                            }`}
+                          >
+                            {isDone && <Check className="w-3 h-3" />}
+                          </button>
+                          <span className={`truncate ${isDone ? 'line-through text-slate-500' : 'text-white font-semibold'}`}>
+                            {t.title}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-amber-300 shrink-0 flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {new Date(t.dueAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <form onSubmit={handleAddQuickTask} className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  value={newTaskTitle}
+                  onChange={(e) => setNewTaskTitle(e.target.value)}
+                  placeholder="Ajouter un rappel ou une tâche sur ce prospect..."
+                  className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="datetime-local"
+                  value={newTaskDueAt}
+                  onChange={(e) => setNewTaskDueAt(e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={addingTask || !newTaskTitle.trim()}
+                  className="flex items-center gap-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold px-3 py-1.5 rounded-lg text-xs shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Ajouter</span>
+                </button>
+              </form>
+            </div>
+
+            {/* Liste chronologique des appels passés */}
+            {!lead.callLogs?.length ? (
+              <p className="text-xs text-slate-500 py-4 text-center">
+                Aucun appel enregistré pour le moment. Cliquez sur « + Enregistrer un appel » après avoir contacté le prospect.
+              </p>
+            ) : (
+              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                {lead.callLogs.map((call: any) => (
+                  <div
+                    key={call.id}
+                    className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 font-bold text-[11px]">
+                          {call.outcome}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {call.closer?.name ? `par ${call.closer.name}` : ''}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-400">
+                        {new Date(call.createdAt).toLocaleString('fr-FR')}
+                      </span>
+                    </div>
+                    <p className="text-slate-200 whitespace-pre-wrap">{call.summary}</p>
+                    {call.nextCallbackAt && (
+                      <div className="text-[11px] text-amber-300 font-semibold flex items-center gap-1 pt-0.5">
+                        <Clock className="w-3 h-3" />
+                        <span>Prochain rappel programmé : {new Date(call.nextCallbackAt).toLocaleString('fr-FR')}</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Historique des messages de la conversation */}
@@ -915,6 +1197,111 @@ export const LeadDetail: React.FC = () => {
                 >
                   <BadgeCheck className="w-4 h-4" />
                   <span>{convertingClient ? 'Validation...' : 'Valider le paiement & Convertir en Client'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modale d'enregistrement d'appel & Suivi de Communication */}
+      {showCallModal && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111b21] border border-indigo-500/40 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-400">
+                  Suivi par Appel & Communication Closer
+                </span>
+                <h3 className="text-base font-extrabold text-white flex items-center gap-2 mt-0.5">
+                  <PhoneCall className="w-5 h-5 text-indigo-400" />
+                  <span>Enregistrer un appel — {getLeadDisplayName(lead)}</span>
+                </h3>
+                <p className="text-xs text-slate-400 font-mono mt-0.5">
+                  Tél : {lead.realPhone || lead.phone}
+                </p>
+              </div>
+              <button onClick={() => setShowCallModal(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCall} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Canal utilisé</label>
+                  <select
+                    value={callChannel}
+                    onChange={(e) => setCallChannel(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="CALL_OUTBOUND">📞 Appel téléphonique sortant</option>
+                    <option value="WHATSAPP_CALL">🟢 Appel WhatsApp</option>
+                    <option value="CALL_INBOUND">📲 Appel entrant client</option>
+                    <option value="MEETING">🤝 Rendez-vous / Visio</option>
+                    <option value="NOTE">📝 Note de communication</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Résultat de l'appel *</label>
+                  <select
+                    value={callOutcome}
+                    onChange={(e) => setCallOutcome(e.target.value)}
+                    className="w-full bg-slate-950 border border-indigo-500/50 rounded-xl px-3 py-2 text-white font-bold"
+                  >
+                    <option value="ANSWERED_INTERESTED">✅ Répondu — Intéressé (Avance)</option>
+                    <option value="ANSWERED_CALLBACK">📅 Répondu — Demande à être rappelé</option>
+                    <option value="ANSWERED_OBJECTION">🤔 Répondu — Hésitation / Objection</option>
+                    <option value="CLOSED_WON">🏆 Accord de paiement confirmé !</option>
+                    <option value="NO_ANSWER">📵 Pas de réponse / Messagerie</option>
+                    <option value="UNREACHABLE">❌ Numéro injoignable</option>
+                    <option value="CLOSED_LOST">🚫 Refus / Abandon</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1">
+                  Compte-rendu de l'appel *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={callSummary}
+                  onChange={(e) => setCallSummary(e.target.value)}
+                  placeholder="Résumé de l'échange, objections éventuelles, accord tarifaire..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1">
+                  Date & Heure du prochain rappel (Crée automatiquement une tâche To-Do avec notification)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={callNextCallback}
+                  onChange={(e) => setCallNextCallback(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowCallModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-semibold"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCall}
+                  className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{savingCall ? 'Enregistrement...' : "Enregistrer l'appel & le rappel"}</span>
                 </button>
               </div>
             </form>

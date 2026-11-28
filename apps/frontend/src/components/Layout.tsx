@@ -17,7 +17,11 @@ import {
   AlertCircle,
   QrCode,
   BellRing,
+  CheckSquare,
+  FileBarChart,
+  PhoneCall,
 } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/auth-context';
 import { getSocket } from '../lib/socket';
 import { api } from '../lib/api';
@@ -25,14 +29,32 @@ import { WhatsAppModal } from './WhatsAppModal';
 
 export const Layout: React.FC = () => {
   const { user, logout, isAdmin } = useAuth();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
 
   const [socketConnected, setSocketConnected] = useState(false);
   const [activeAlert, setActiveAlert] = useState<{ leadId: string; reason: string; lead: any } | null>(null);
+  const [taskToast, setTaskToast] = useState<{ title: string; leadId?: string } | null>(null);
+  const [notifOpen, setNotifOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [whatsAppConnected, setWhatsAppConnected] = useState<boolean | null>(null);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState(false);
+
+  // Compteur de tâches To-Do (aujourd'hui + en retard) pour le badge et la cloche de notifications
+  const { data: tasksBadgeData } = useQuery({
+    queryKey: ['tasks-badge', user?.id],
+    queryFn: async () => {
+      const res = await api.get('/api/tasks', { params: { filter: 'today' } });
+      return res.data;
+    },
+    refetchInterval: 20000,
+    enabled: Boolean(user),
+  });
+
+  const urgentTasksCount = tasksBadgeData?.counts?.urgentTodayAndOverdue || 0;
+  const overdueTasksCount = tasksBadgeData?.counts?.overdue || 0;
+  const urgentTasksList: any[] = (tasksBadgeData?.tasks || []).slice(0, 6);
 
   // Fermer le menu mobile lors d'un changement de route
   useEffect(() => {
@@ -77,18 +99,51 @@ export const Layout: React.FC = () => {
       setActiveAlert(payload);
     });
 
+    socket.on('closer:notification', (payload) => {
+      // Un closer ne reçoit que ses propres notifications de tâches / rappels
+      if (!isAdmin && payload?.closerId && payload.closerId !== user?.id) {
+        return;
+      }
+      queryClient.invalidateQueries({ queryKey: ['tasks-badge'] });
+      queryClient.invalidateQueries({ queryKey: ['closer-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-overview'] });
+      setTaskToast({
+        title: payload?.message || 'Nouveau rappel dans votre To-Do List',
+        leadId: payload?.lead?.id || payload?.task?.leadId,
+      });
+    });
+
     return () => {
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
       socket.off('lead:alert');
+      socket.off('closer:notification');
     };
-  }, [isAdmin, user?.id]);
+  }, [isAdmin, user?.id, queryClient]);
 
   const navLinks = [
     {
       to: '/',
-      label: isAdmin ? "Vue d'ensemble" : 'Mon Tableau de Bord',
+      label: isAdmin ? "Vue d'ensemble" : 'Mon Cockpit Closer',
       icon: LayoutDashboard,
+      badge: null,
+      adminOnly: false,
+    },
+    {
+      to: '/tasks',
+      label: isAdmin ? 'To-Do & Appels' : 'Ma To-Do List & Appels',
+      icon: CheckSquare,
+      badge: urgentTasksCount > 0 ? String(urgentTasksCount) : null,
+      badgeColor:
+        overdueTasksCount > 0
+          ? 'bg-rose-500 text-white'
+          : 'bg-amber-500/20 text-amber-300 border border-amber-500/30',
+      adminOnly: false,
+    },
+    {
+      to: '/leads',
+      label: isAdmin ? 'Leads & Prospects' : 'Mon Portefeuille Leads',
+      icon: Users,
       badge: null,
       adminOnly: false,
     },
@@ -101,10 +156,11 @@ export const Layout: React.FC = () => {
       adminOnly: false,
     },
     {
-      to: '/leads',
-      label: isAdmin ? 'Leads & Prospects' : 'Mon Portefeuille Leads',
-      icon: Users,
-      badge: null,
+      to: '/reports',
+      label: isAdmin ? 'Reporting & Bilans' : 'Mon Bilan Mensuel',
+      icon: FileBarChart,
+      badge: 'Mensuel',
+      badgeColor: 'bg-purple-500/20 text-purple-300',
       adminOnly: false,
     },
     {
@@ -362,8 +418,99 @@ export const Layout: React.FC = () => {
             </div>
           </div>
 
-          {/* Bouton d'accès direct WhatsApp Connect (Modale réservée à l'Admin) */}
-          <div className="flex items-center space-x-2 sm:space-x-3">
+          {/* Cloche de notifications des tâches closer + Statut WhatsApp */}
+          <div className="flex items-center space-x-2 sm:space-x-3 relative">
+            {/* Cloche de notifications To-Do List / Rappels d'appels */}
+            <div className="relative">
+              <button
+                onClick={() => {
+                  setNotifOpen((prev) => !prev);
+                  api.post('/api/tasks/read-all').catch(() => undefined);
+                }}
+                className="relative p-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 transition-colors"
+                title="Rappels d'appels & Tâches To-Do du jour"
+              >
+                <Bell className="w-4 h-4 text-amber-400" />
+                {urgentTasksCount > 0 && (
+                  <span
+                    className={`absolute -top-1 -right-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded-full ${
+                      overdueTasksCount > 0 ? 'bg-rose-500 text-white animate-pulse' : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    {urgentTasksCount}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-[#111b21] border border-slate-700 rounded-2xl shadow-2xl z-50 p-4 space-y-3 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                    <span className="font-extrabold text-white flex items-center gap-1.5">
+                      <PhoneCall className="w-4 h-4 text-emerald-400" />
+                      <span>Rappels & Tâches du Jour ({urgentTasksCount})</span>
+                    </span>
+                    <button onClick={() => setNotifOpen(false)} className="text-slate-400 hover:text-white">
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {urgentTasksList.length === 0 ? (
+                    <p className="text-slate-400 py-4 text-center">
+                      ✅ Aucune tâche urgente ou en retard pour le moment.
+                    </p>
+                  ) : (
+                    <div className="space-y-2 max-h-72 overflow-y-auto">
+                      {urgentTasksList.map((t: any) => {
+                        const isOverdue = new Date(t.dueAt) < new Date();
+                        return (
+                          <div
+                            key={t.id}
+                            onClick={() => {
+                              setNotifOpen(false);
+                              navigate(t.leadId ? `/leads/${t.leadId}` : '/tasks');
+                            }}
+                            className={`p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                              isOverdue
+                                ? 'bg-rose-500/10 border-rose-500/30 hover:bg-rose-500/20'
+                                : 'bg-slate-900/80 border-slate-800 hover:bg-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-white line-clamp-1">{t.title}</span>
+                              {isOverdue && (
+                                <span className="text-[9px] bg-rose-500 text-white font-extrabold px-1.5 py-0.5 rounded shrink-0">
+                                  RETARD
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
+                              <span>{t.lead?.recommendedOffer || 'Suivi commercial'}</span>
+                              <span>
+                                {new Date(t.dueAt).toLocaleString('fr-FR', {
+                                  dateStyle: 'short',
+                                  timeStyle: 'short',
+                                })}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <button
+                    onClick={() => {
+                      setNotifOpen(false);
+                      navigate('/tasks');
+                    }}
+                    className="w-full py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-center transition-colors"
+                  >
+                    Ouvrir ma To-Do List complète →
+                  </button>
+                </div>
+              )}
+            </div>
+
             {isAdmin ? (
               <button
                 onClick={() => setWhatsAppModalOpen(true)}
@@ -391,6 +538,32 @@ export const Layout: React.FC = () => {
             )}
           </div>
         </header>
+
+        {/* Bannière notification temps réel d'une tâche / rappel d'appel arrivé à échéance */}
+        {taskToast && (
+          <div className="bg-gradient-to-r from-emerald-500/20 via-teal-500/20 to-indigo-500/20 border-b border-emerald-500/40 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center space-x-2.5 min-w-0 truncate">
+              <div className="w-6 h-6 rounded-full bg-emerald-500/30 text-emerald-300 flex items-center justify-center shrink-0">
+                <PhoneCall className="w-3.5 h-3.5" />
+              </div>
+              <p className="text-xs text-slate-100 truncate font-semibold">{taskToast.title}</p>
+            </div>
+            <div className="flex items-center space-x-2 shrink-0">
+              <button
+                onClick={() => {
+                  navigate(taskToast.leadId ? `/leads/${taskToast.leadId}` : '/tasks');
+                  setTaskToast(null);
+                }}
+                className="text-[11px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold px-2.5 py-1 rounded-lg transition-colors"
+              >
+                Ouvrir
+              </button>
+              <button onClick={() => setTaskToast(null)} className="text-slate-400 hover:text-white p-1">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Alerte popup temps réel lead chaud / B2B */}
         {activeAlert && (

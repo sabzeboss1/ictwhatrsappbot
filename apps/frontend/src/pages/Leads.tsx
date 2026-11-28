@@ -27,6 +27,8 @@ import {
   TrendingUp,
   BadgeCheck,
   Shuffle,
+  PhoneCall,
+  CheckSquare,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth-context';
@@ -64,6 +66,14 @@ export const Leads: React.FC = () => {
   const [convertCloserId, setConvertCloserId] = useState('');
   const [convertNotes, setConvertNotes] = useState('');
   const [convertingClient, setConvertingClient] = useState(false);
+
+  // Modale d'enregistrement rapide d'un appel depuis la liste des leads
+  const [callModalLead, setCallModalLead] = useState<any | null>(null);
+  const [callChannel, setCallChannel] = useState('CALL_OUTBOUND');
+  const [callOutcome, setCallOutcome] = useState('ANSWERED_INTERESTED');
+  const [callSummary, setCallSummary] = useState('');
+  const [callNextCallback, setCallNextCallback] = useState('');
+  const [savingCall, setSavingCall] = useState(false);
 
   // Édition rapide dans le tiroir (Drawer)
   const [editOffer, setEditOffer] = useState('');
@@ -171,6 +181,41 @@ export const Leads: React.FC = () => {
     setConvertCloserId(lead.assignedAgentId || ( !isAdmin ? user?.id || '' : '' ));
     setConvertNotes(lead.closingNotes || '');
     setConvertModalLead(lead);
+  };
+
+  const openCallModal = (lead: any, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setCallChannel('CALL_OUTBOUND');
+    setCallOutcome('ANSWERED_INTERESTED');
+    setCallSummary('');
+    setCallNextCallback('');
+    setCallModalLead(lead);
+  };
+
+  const handleSaveCallFromLeads = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!callModalLead) return;
+    setSavingCall(true);
+    try {
+      const res = await api.post(`/api/leads/${callModalLead.id}/calls`, {
+        channel: callChannel,
+        outcome: callOutcome,
+        summary: callSummary.trim() || 'Appel commercial effectué.',
+        nextCallbackAt: callNextCallback || undefined,
+      });
+      if (selectedLead?.id === callModalLead.id && res.data?.lead) {
+        setSelectedLead({ ...selectedLead, ...res.data.lead });
+      }
+      setCallModalLead(null);
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['closer-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks-badge'] });
+      queryClient.invalidateQueries({ queryKey: ['stats-overview'] });
+    } catch (err: any) {
+      alert(err.response?.data?.error || "Erreur lors de l'enregistrement de l'appel");
+    } finally {
+      setSavingCall(false);
+    }
   };
 
   const handleConfirmConvertClient = async (e: React.FormEvent) => {
@@ -1027,6 +1072,16 @@ export const Leads: React.FC = () => {
                           <span className="text-[11px] text-emerald-400">À jour</span>
                         )}
                         <div className="text-[10px] text-slate-500 mt-0.5">
+                          {lead.callsCount > 0 ? (
+                            <span className="text-indigo-300 font-semibold mr-1.5">
+                              📞 {lead.callsCount} appel(s)
+                            </span>
+                          ) : null}
+                          {Array.isArray(lead.checklist) ? (
+                            <span className="text-emerald-400/90 font-semibold mr-1.5">
+                              ✓ {lead.checklist.filter((s: any) => s.done).length}/{lead.checklist.length} étapes
+                            </span>
+                          ) : null}
                           {lead.followUpCount > 0 ? `${lead.followUpCount} relance(s)` : ''}
                           {lastMsg ? ` • msg ${formatRelDate(lastMsg.createdAt) || ''}` : ''}
                         </div>
@@ -1054,6 +1109,13 @@ export const Leads: React.FC = () => {
                               <span>Convertir en Client</span>
                             </button>
                           )}
+                          <button
+                            onClick={(e) => openCallModal(lead, e)}
+                            title="Enregistrer un appel téléphonique & programmer un rappel"
+                            className="p-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 transition-colors"
+                          >
+                            <PhoneCall className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             onClick={(e) => openSingleFollowUp(lead, e)}
                             disabled={lead.optOut}
@@ -1590,6 +1652,111 @@ export const Leads: React.FC = () => {
                   <span>
                     {convertingClient ? 'Validation en cours...' : 'Valider le paiement & Convertir en Client'}
                   </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modale d'enregistrement rapide d'un Appel Téléphonique & Programmation de Rappel */}
+      {callModalLead && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111b21] border border-indigo-500/40 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-400">
+                  Suivi par Appel Closer
+                </span>
+                <h3 className="text-base font-extrabold text-white flex items-center gap-2 mt-0.5">
+                  <PhoneCall className="w-5 h-5 text-indigo-400" />
+                  <span>Enregistrer un appel — {getLeadDisplayName(callModalLead)}</span>
+                </h3>
+                <p className="text-xs text-slate-400 font-mono mt-0.5">
+                  Tél : {callModalLead.realPhone || callModalLead.phone}
+                </p>
+              </div>
+              <button onClick={() => setCallModalLead(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCallFromLeads} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Canal utilisé</label>
+                  <select
+                    value={callChannel}
+                    onChange={(e) => setCallChannel(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="CALL_OUTBOUND">📞 Appel téléphonique sortant</option>
+                    <option value="WHATSAPP_CALL">🟢 Appel WhatsApp</option>
+                    <option value="CALL_INBOUND">📲 Appel entrant client</option>
+                    <option value="MEETING">🤝 Rendez-vous / Visio</option>
+                    <option value="NOTE">📝 Note de suivi</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Résultat de l'appel *</label>
+                  <select
+                    value={callOutcome}
+                    onChange={(e) => setCallOutcome(e.target.value)}
+                    className="w-full bg-slate-950 border border-indigo-500/50 rounded-xl px-3 py-2 text-white font-bold"
+                  >
+                    <option value="ANSWERED_INTERESTED">✅ Répondu — Intéressé (Avance)</option>
+                    <option value="ANSWERED_CALLBACK">📅 Répondu — À rappeler</option>
+                    <option value="ANSWERED_OBJECTION">🤔 Répondu — Hésitation / Objection</option>
+                    <option value="CLOSED_WON">🏆 Accord de paiement confirmé !</option>
+                    <option value="NO_ANSWER">📵 Pas de réponse / Messagerie</option>
+                    <option value="UNREACHABLE">❌ Numéro injoignable</option>
+                    <option value="CLOSED_LOST">🚫 Refus / Abandon</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1">
+                  Compte-rendu de l'appel *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={callSummary}
+                  onChange={(e) => setCallSummary(e.target.value)}
+                  placeholder="Résumé de l'appel avec le prospect..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1">
+                  Date & Heure du prochain rappel (Crée automatiquement une tâche dans votre To-Do List)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={callNextCallback}
+                  onChange={(e) => setCallNextCallback(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setCallModalLead(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-semibold"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCall}
+                  className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{savingCall ? 'Enregistrement...' : "Enregistrer l'appel"}</span>
                 </button>
               </div>
             </form>

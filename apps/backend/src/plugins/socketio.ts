@@ -54,3 +54,16 @@ export function emitLeadAlert(payload: { leadId: string; reason: string; lead: a
     ioInstance.emit('lead:alert', payload);
   }
 }
+
+export function emitTaskNotification(payload: {
+  event: 'TASK_ASSIGNED' | 'TASK_DUE' | 'CALL_LOGGED';
+  closerId?: string | null;
+  task?: any;
+  callLog?: any;
+  lead?: any;
+  message: string;
+}) {
+  if (ioInstance) {
+    ioInstance.emit('closer:notification', payload);
+  }
+}

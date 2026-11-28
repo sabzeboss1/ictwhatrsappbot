@@ -2,10 +2,46 @@ import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { authenticate } from '../../plugins/auth.js';
 import { prisma } from '../../plugins/prisma.js';
 import { closingService } from '../leads/closing.service.js';
+import { reportingService } from '../leads/reporting.service.js';
 
 export async function statsRoutes(fastify: FastifyInstance) {
   fastify.register(async (protectedRoutes) => {
     protectedRoutes.addHook('preHandler', authenticate);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // SYSTÈME DE REPORTING & BILAN MENSUEL (+ EXPORT EXCEL MULTI-FEUILLES)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    protectedRoutes.get('/api/reports/monthly', async (request: FastifyRequest, reply: FastifyReply) => {
+      const query = (request.query as { month?: string; from?: string; to?: string; closerId?: string }) || {};
+      const isCloser = request.user?.role !== 'admin';
+      const targetCloserId = isCloser ? request.user?.userId : query.closerId || undefined;
+      const report = await reportingService.getMonthlyReport({
+        month: query.month,
+        from: query.from,
+        to: query.to,
+        closerId: targetCloserId,
+      });
+      return reply.send(report);
+    });
+
+    protectedRoutes.get('/api/reports/monthly/export', async (request: FastifyRequest, reply: FastifyReply) => {
+      const query = (request.query as { month?: string; from?: string; to?: string; closerId?: string }) || {};
+      const isCloser = request.user?.role !== 'admin';
+      const targetCloserId = isCloser ? request.user?.userId : query.closerId || undefined;
+      const report = await reportingService.getMonthlyReport({
+        month: query.month,
+        from: query.from,
+        to: query.to,
+        closerId: targetCloserId,
+      });
+      const buf = await reportingService.buildMonthlyReportXlsx(report);
+      const tag = report.period.month || new Date().toISOString().slice(0, 7);
+      reply
+        .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        .header('Content-Disposition', `attachment; filename="Bilan_Mensuel_ICT_${tag}.xlsx"`);
+      return reply.send(buf);
+    });
 
     // Tableau de bord en temps réel des performances Closers (KPIs globaux + par closer)
     protectedRoutes.get('/api/stats/closers', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -95,8 +131,19 @@ export async function statsRoutes(fastify: FastifyInstance) {
         closingService.getClosersPerformance({ closerId: targetCloserId }),
       ]);
 
-      // Pipeline estimé et répartition par offre
-      const [pipelineAgg, byOfferRaw, pendingFollowUps] = await Promise.all([
+      // Pipeline estimé, répartition par offre, tâches du jour et activité d'appels pour le Cockpit Closer
+      const startOfToday = new Date(new Date().setHours(0, 0, 0, 0));
+      const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1, 0, 0, 0, 0);
+
+      const [
+        pipelineAgg,
+        byOfferRaw,
+        pendingFollowUps,
+        tasksOverview,
+        callsTodayCount,
+        callsMonthCount,
+        leadsToCallNow,
+      ] = await Promise.all([
         prisma.lead.aggregate({
           where: baseWhere,
           _sum: { estimatedAmount: true, closedAmount: true, commissionAmount: true, participantsCount: true },
@@ -115,6 +162,57 @@ export async function statsRoutes(fastify: FastifyInstance) {
             },
           })
           .catch(() => 0),
+        closingService.listTasks({
+          closerId: targetCloserId,
+          filter: 'today',
+        }),
+        prisma.callLog
+          .count({
+            where: {
+              createdAt: { gte: startOfToday },
+              ...(targetCloserId ? { closerId: targetCloserId } : {}),
+            },
+          })
+          .catch(() => 0),
+        prisma.callLog
+          .count({
+            where: {
+              createdAt: { gte: startOfMonth },
+              ...(targetCloserId ? { closerId: targetCloserId } : {}),
+            },
+          })
+          .catch(() => 0),
+        prisma.lead.findMany({
+          where: {
+            ...baseWhere,
+            isClient: false,
+            OR: [
+              { qualificationScore: { gte: 40 } },
+              { callsCount: 0, recommendedOffer: { not: null } },
+            ],
+          },
+          orderBy: [{ qualificationScore: 'desc' }, { updatedAt: 'desc' }],
+          take: 6,
+          select: {
+            id: true,
+            phone: true,
+            realPhone: true,
+            firstName: true,
+            lastName: true,
+            company: true,
+            leadStatus: true,
+            qualificationScore: true,
+            recommendedOffer: true,
+            quotedPrice: true,
+            estimatedAmount: true,
+            participantsCount: true,
+            preferredDate: true,
+            callsCount: true,
+            lastCallAt: true,
+            lastCallOutcome: true,
+            updatedAt: true,
+          },
+        }),
       ]);
 
       const byOffer = byOfferRaw
@@ -152,6 +250,13 @@ export async function statsRoutes(fastify: FastifyInstance) {
         pendingFollowUps,
         byOffer,
         closingPerformance: closingPerf,
+        closerCockpit: {
+          callsTodayCount,
+          callsMonthCount,
+          todoCounts: tasksOverview.counts,
+          urgentTasks: tasksOverview.tasks.slice(0, 8),
+          leadsToCallNow,
+        },
       });
     });
 

@@ -234,6 +234,152 @@ export async function leadsRoutes(fastify: FastifyInstance) {
       }
     );
 
+    // ═══════════════════════════════════════════════════════════════════════
+    // SUIVI DES APPELS, COMMUNICATIONS & CHECKLIST GUIDÉE (6 ÉTAPES)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    // Enregistrer un appel téléphonique / communication et programmer automatiquement le rappel si besoin
+    protectedRoutes.post(
+      '/api/leads/:id/calls',
+      async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+        const lead = await prisma.lead.findUnique({ where: { id: request.params.id } });
+        if (!lead) return reply.status(404).send({ error: 'Prospect introuvable' });
+        if (request.user?.role !== 'admin' && lead.assignedAgentId !== request.user?.userId) {
+          return reply.status(403).send({ error: 'Ce prospect ne fait pas partie de votre portefeuille.' });
+        }
+
+        const body = (request.body as any) || {};
+        const result = await closingService.logCallAndCommunication({
+          leadId: request.params.id,
+          closerId: request.user?.userId,
+          channel: body.channel,
+          outcome: body.outcome,
+          durationSec: body.durationSec,
+          summary: body.summary,
+          nextCallbackAt: body.nextCallbackAt,
+          taskTitle: body.taskTitle,
+        });
+        return reply.send(result);
+      }
+    );
+
+    // Historique des appels et tâches d'un prospect
+    protectedRoutes.get(
+      '/api/leads/:id/communications',
+      async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+        const lead = await prisma.lead.findUnique({ where: { id: request.params.id }, select: { assignedAgentId: true } });
+        if (!lead) return reply.status(404).send({ error: 'Prospect introuvable' });
+        if (request.user?.role !== 'admin' && lead.assignedAgentId !== request.user?.userId) {
+          return reply.status(403).send({ error: 'Accès refusé.' });
+        }
+        const comms = await closingService.getLeadCommunications(request.params.id);
+        return reply.send(comms);
+      }
+    );
+
+    // Cocher / décocher une étape de la checklist de closing (6 étapes vers la vente)
+    protectedRoutes.patch(
+      '/api/leads/:id/checklist',
+      async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+        const lead = await prisma.lead.findUnique({ where: { id: request.params.id }, select: { assignedAgentId: true } });
+        if (!lead) return reply.status(404).send({ error: 'Prospect introuvable' });
+        if (request.user?.role !== 'admin' && lead.assignedAgentId !== request.user?.userId) {
+          return reply.status(403).send({ error: 'Accès refusé.' });
+        }
+        const { stepKey, done } = (request.body as any) || {};
+        if (!stepKey) return reply.status(400).send({ error: 'stepKey requis' });
+        const checklist = await closingService.toggleChecklistStep(
+          request.params.id,
+          String(stepKey),
+          Boolean(done),
+          request.user?.userId
+        );
+        return reply.send({ checklist });
+      }
+    );
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // TO-DO LIST CLOSER & NOTIFICATIONS DES TÂCHES
+    // ═══════════════════════════════════════════════════════════════════════
+
+    // Liste des tâches To-Do (strictement filtrée sur le closer connecté s'il n'est pas admin)
+    protectedRoutes.get('/api/tasks', async (request: FastifyRequest, reply: FastifyReply) => {
+      const q = (request.query as { filter?: any; closerId?: string; leadId?: string }) || {};
+      const isCloser = request.user?.role !== 'admin';
+      const targetCloserId = isCloser ? request.user?.userId : q.closerId || undefined;
+      const res = await closingService.listTasks({
+        closerId: targetCloserId,
+        leadId: q.leadId || undefined,
+        filter: q.filter || 'all',
+      });
+      return reply.send(res);
+    });
+
+    // Créer une tâche dans la To-Do List d'un closer
+    protectedRoutes.post('/api/tasks', async (request: FastifyRequest, reply: FastifyReply) => {
+      const body = (request.body as any) || {};
+      if (!body.leadId || !body.title || !String(body.title).trim()) {
+        return reply.status(400).send({ error: 'Le prospect et le titre de la tâche sont requis.' });
+      }
+      const isCloser = request.user?.role !== 'admin';
+      if (isCloser) {
+        const lead = await prisma.lead.findUnique({ where: { id: body.leadId }, select: { assignedAgentId: true } });
+        if (!lead || lead.assignedAgentId !== request.user?.userId) {
+          return reply.status(403).send({ error: 'Ce prospect ne fait pas partie de votre portefeuille.' });
+        }
+      }
+      const task = await closingService.createTask({
+        leadId: body.leadId,
+        closerId: isCloser ? request.user?.userId : body.closerId || undefined,
+        title: String(body.title),
+        description: body.description,
+        type: body.type,
+        priority: body.priority,
+        dueAt: body.dueAt,
+        createdById: request.user?.userId,
+      });
+      return reply.status(201).send(task);
+    });
+
+    // Mettre à jour une tâche (Terminer / À faire / Marquer comme lue / Reprogrammer)
+    protectedRoutes.patch('/api/tasks/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const task = await prisma.closerTask.findUnique({ where: { id: request.params.id } });
+      if (!task) return reply.status(404).send({ error: 'Tâche introuvable' });
+      if (request.user?.role !== 'admin' && task.closerId && task.closerId !== request.user?.userId) {
+        return reply.status(403).send({ error: 'Accès refusé à cette tâche.' });
+      }
+      const body = (request.body as any) || {};
+      const updated = await closingService.updateTask(
+        request.params.id,
+        {
+          status: body.status,
+          isRead: body.isRead,
+          title: body.title,
+          dueAt: body.dueAt,
+        },
+        request.user?.userId
+      );
+      return reply.send(updated);
+    });
+
+    // Marquer toutes les notifications de tâches comme lues
+    protectedRoutes.post('/api/tasks/read-all', async (request: FastifyRequest, reply: FastifyReply) => {
+      const isCloser = request.user?.role !== 'admin';
+      const res = await closingService.markAllTasksRead(isCloser ? request.user?.userId : undefined);
+      return reply.send(res);
+    });
+
+    // Supprimer une tâche
+    protectedRoutes.delete('/api/tasks/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const task = await prisma.closerTask.findUnique({ where: { id: request.params.id } });
+      if (!task) return reply.status(404).send({ error: 'Tâche introuvable' });
+      if (request.user?.role !== 'admin' && task.closerId && task.closerId !== request.user?.userId) {
+        return reply.status(403).send({ error: 'Accès refusé.' });
+      }
+      const res = await closingService.deleteTask(request.params.id);
+      return reply.send(res);
+    });
+
     // Mise à jour d'un lead (statut, assignation, nextStep, bascule IA, coordonnées, critères de closing, notes)
     protectedRoutes.patch('/api/leads/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const isCloser = request.user?.role !== 'admin';

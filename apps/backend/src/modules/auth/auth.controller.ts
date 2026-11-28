@@ -52,6 +52,7 @@ export async function authRoutes(fastify: FastifyInstance) {
         name: true,
         role: true,
         isActive: true,
+        closerSegment: true,
         customCommissionRate: true,
         specialtyOffers: true,
         lastAssignedAt: true,
@@ -76,6 +77,7 @@ export async function authRoutes(fastify: FastifyInstance) {
         email: true,
         role: true,
         isActive: true,
+        closerSegment: true,
         customCommissionRate: true,
         specialtyOffers: true,
       },
@@ -97,6 +99,7 @@ export async function authRoutes(fastify: FastifyInstance) {
           name: true,
           role: true,
           isActive: true,
+          closerSegment: true,
           customCommissionRate: true,
           specialtyOffers: true,
           lastAssignedAt: true,
@@ -111,7 +114,7 @@ export async function authRoutes(fastify: FastifyInstance) {
     });
 
     adminRoutes.post('/api/users', async (request: FastifyRequest, reply: FastifyReply) => {
-      const { email, name, password, role, isActive, customCommissionRate, specialtyOffers } = (request.body as any) || {};
+      const { email, name, password, role, isActive, closerSegment, customCommissionRate, specialtyOffers } = (request.body as any) || {};
 
       if (!email || !name || !password) {
         return reply.status(400).send({ error: 'Email, nom et mot de passe requis' });
@@ -136,6 +139,9 @@ export async function authRoutes(fastify: FastifyInstance) {
         ? specialtyOffers.split(',').map((s) => s.trim()).filter(Boolean)
         : [];
 
+      const validSegments = ['GENERAL', 'B2B_ONLY', 'SPECIFIC_OFFERS'];
+      const segment = validSegments.includes(closerSegment) ? closerSegment : 'GENERAL';
+
       const user = await prisma.user.create({
         data: {
           email: email.toLowerCase().trim(),
@@ -143,6 +149,7 @@ export async function authRoutes(fastify: FastifyInstance) {
           passwordHash,
           role: role === 'admin' ? 'admin' : 'agent',
           isActive: typeof isActive === 'boolean' ? isActive : true,
+          closerSegment: segment,
           customCommissionRate: parsedRate !== null && !isNaN(parsedRate) ? parsedRate : null,
           specialtyOffers: parsedOffers,
         },
@@ -152,6 +159,7 @@ export async function authRoutes(fastify: FastifyInstance) {
           name: true,
           role: true,
           isActive: true,
+          closerSegment: true,
           customCommissionRate: true,
           specialtyOffers: true,
           createdAt: true,
@@ -161,10 +169,10 @@ export async function authRoutes(fastify: FastifyInstance) {
       return reply.status(201).send(user);
     });
 
-    // Mise à jour d'un compte closer / administrateur (mot de passe, taux commission, offres, activation)
+    // Mise à jour d'un compte closer / administrateur (mot de passe, taux commission, segment B2B/B2C, offres, activation)
     adminRoutes.patch('/api/users/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const { id } = request.params;
-      const { email, name, password, role, isActive, customCommissionRate, specialtyOffers } = (request.body as any) || {};
+      const { email, name, password, role, isActive, closerSegment, customCommissionRate, specialtyOffers } = (request.body as any) || {};
 
       const existing = await prisma.user.findUnique({ where: { id } });
       if (!existing) {
@@ -176,6 +184,9 @@ export async function authRoutes(fastify: FastifyInstance) {
       if (email && String(email).trim()) updateData.email = String(email).toLowerCase().trim();
       if (role === 'admin' || role === 'agent') updateData.role = role;
       if (typeof isActive === 'boolean') updateData.isActive = isActive;
+      if (['GENERAL', 'B2B_ONLY', 'SPECIFIC_OFFERS'].includes(closerSegment)) {
+        updateData.closerSegment = closerSegment;
+      }
       if (password && String(password).trim().length >= 4) {
         updateData.passwordHash = await hashPassword(String(password).trim());
       }
@@ -202,6 +213,7 @@ export async function authRoutes(fastify: FastifyInstance) {
           name: true,
           role: true,
           isActive: true,
+          closerSegment: true,
           customCommissionRate: true,
           specialtyOffers: true,
           createdAt: true,

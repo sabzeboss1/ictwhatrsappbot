@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, Mail, ArrowRight, ShieldCheck, UserCheck, AlertCircle } from 'lucide-react';
+import { Lock, Mail, ArrowRight, AlertCircle } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth-context';
 
@@ -29,11 +29,6 @@ export const Login: React.FC = () => {
     }
   };
 
-  const handleDemoLogin = (demoEmail: string, demoPass: string) => {
-    setEmail(demoEmail);
-    setPassword(demoPass);
-  };
-
   return (
     <div className="min-h-screen bg-[#0b141a] flex items-center justify-center p-6 relative overflow-hidden">
       {/* Halo lumineux en arrière plan */}
@@ -47,7 +42,7 @@ export const Login: React.FC = () => {
             <span className="text-2xl font-black text-white">ICT</span>
           </div>
           <h1 className="text-xl font-extrabold text-white tracking-tight mt-3">Inside Cameroon Tourism</h1>
-          <p className="text-xs text-slate-400">Plateforme de Qualification Commerciale WhatsApp AI</p>
+          <p className="text-xs text-slate-400">Espace Sécurisé — Closing Commercial & Administration</p>
         </div>
 
         {error && (
@@ -59,7 +54,7 @@ export const Login: React.FC = () => {
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           <div>
-            <label className="block text-slate-400 mb-1 font-medium">Adresse email</label>
+            <label className="block text-slate-400 mb-1 font-medium">Identifiant (Adresse email)</label>
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -67,7 +62,7 @@ export const Login: React.FC = () => {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="agent@ict.cm"
+                placeholder="votre.email@ict.cm"
                 className="w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-10 pr-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -93,40 +88,10 @@ export const Login: React.FC = () => {
             disabled={loading}
             className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold py-3.5 rounded-xl transition-all shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 text-xs mt-2"
           >
-            <span>{loading ? 'Connexion en cours...' : 'Se connecter au Dashboard'}</span>
+            <span>{loading ? 'Connexion en cours...' : 'Se connecter à ma session'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
-
-        {/* Boutons de démonstration rapide 1-clic */}
-        <div className="pt-4 border-t border-slate-800/80 space-y-2.5">
-          <p className="text-[11px] text-slate-400 text-center font-medium">Comptes de test pré-configurés :</p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => handleDemoLogin('admin@ict.cm', 'Admin123!')}
-              className="p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/60 text-left transition-colors group"
-            >
-              <div className="flex items-center gap-1.5 text-purple-400 text-[11px] font-bold">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Admin ICT</span>
-              </div>
-              <p className="text-[10px] text-slate-400 mt-0.5 truncate">admin@ict.cm</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleDemoLogin('agent@ict.cm', 'Agent123!')}
-              className="p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/60 text-left transition-colors group"
-            >
-              <div className="flex items-center gap-1.5 text-emerald-400 text-[11px] font-bold">
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>Conseillère</span>
-              </div>
-              <p className="text-[10px] text-slate-400 mt-0.5 truncate">agent@ict.cm</p>
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );
