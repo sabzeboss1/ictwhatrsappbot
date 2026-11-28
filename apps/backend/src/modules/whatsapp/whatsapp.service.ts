@@ -366,15 +366,14 @@ export class WhatsAppService {
           conversationStage: 'NEW_CONTACT',
           customerType: 'Inconnu',
           purchaseIntent: 'information',
-          interactionLevel: 'dialogue_actif',
+          interactionLevel: 'repond_peu',
+          qualificationScore: 10,
+          leadStatus: 'Prospect froid',
+          nextStep: 'Nurturing',
         },
       });
-
-      // Attribution automatique à tour de rôle (Round-Robin) à un closer actif dès la création du lead
-      const autoAssignedId = await closingService.assignNextCloserToLead(lead.id, campaign);
-      if (autoAssignedId) {
-        lead.assignedAgentId = autoAssignedId;
-      }
+      // NOTE : Aucun dispatch vers un closer à la création (score 10/100).
+      // Le processus de dispatch et de tâche d'appel ne démarre qu'à partir de 30/100 après qualification IA.
     } else {
       // Si le lead n'avait pas de vrai numéro et que l'utilisateur le fournit dans son message
       const detectedPhone = this.extractPhoneNumberFromText(text);
@@ -811,17 +810,18 @@ export class WhatsAppService {
       },
     });
 
-    // Attribution ou ré-orientation automatique vers le bon closer :
-    // - si le prospect devient B2B (Entreprise, École, Team Building) -> orienté vers le Closer B2B
-    // - s'il choisit une offre dédiée à un closer spécifique -> orienté vers ce Closer
-    // - sinon -> dispatché à tour de rôle entre les autres closers généralistes
-    const assignedId = await closingService.assignNextCloserToLead(
-      updatedLead.id,
-      updatedLead.recommendedOffer || updatedLead.campaign,
-      { allowReassignOnQualification: true }
-    );
-    if (assignedId) {
-      updatedLead.assignedAgentId = assignedId;
+    // Attribution ou ré-orientation automatique vers le bon closer UNIQUEMENT à partir de 30/100 :
+    // - < 30/100 : le prospect est encore froid (10% ou 20%), l'IA gère seule la qualification sans déranger les closers
+    // - >= 30/100 : le processus de dispatch (B2B / Offre spécifique / B2C à tour de rôle) et la tâche de 1er appel démarrent
+    if ((updatedLead.qualificationScore || 0) >= 30) {
+      const assignedId = await closingService.assignNextCloserToLead(
+        updatedLead.id,
+        updatedLead.recommendedOffer || updatedLead.campaign,
+        { allowReassignOnQualification: true }
+      );
+      if (assignedId) {
+        updatedLead.assignedAgentId = assignedId;
+      }
     }
 
     // Sauvegarde du message de réponse sortant

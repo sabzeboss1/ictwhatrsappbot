@@ -6,6 +6,7 @@ import { authenticate, requireRole } from '../../plugins/auth.js';
 import { agentService } from '../agent/agent.service.js';
 import { hubspotPipelineService, PIPELINE_ID, ETAPES } from '../hubspot/hubspot.pipeline.js';
 import { closingService } from '../leads/closing.service.js';
+import { backupService } from './backup.service.js';
 import { env } from '../../config/env.js';
 import { prisma } from '../../plugins/prisma.js';
 
@@ -286,6 +287,76 @@ export async function settingsRoutes(fastify: FastifyInstance) {
           provider: activeProvider,
           configured: aiConfigured,
         },
+      });
+    });
+
+    // ═══════════════════════════════════════════════════════════
+    // SYSTÈME DE SAUVEGARDE (BACKUP), ROTATION & SANTÉ BASE DE DONNÉES
+    // ═══════════════════════════════════════════════════════════
+    adminRoutes.get('/api/settings/backups', async (_request: FastifyRequest, reply: FastifyReply) => {
+      const [stats, backups] = await Promise.all([
+        backupService.getDatabaseStats(),
+        Promise.resolve(backupService.listBackups()),
+      ]);
+      return reply.send({ stats, backups });
+    });
+
+    adminRoutes.post('/api/settings/backups', async (request: FastifyRequest, reply: FastifyReply) => {
+      const backup = await backupService.createBackup('manual', request.user?.userId);
+      return reply.send({
+        success: true,
+        message: `Sauvegarde créée avec succès (${backup.sizeFormatted}).`,
+        backup,
+      });
+    });
+
+    adminRoutes.get('/api/settings/backups/:filename/download', async (request: FastifyRequest, reply: FastifyReply) => {
+      const { filename } = request.params as { filename: string };
+      try {
+        const filePath = backupService.getBackupFilePath(filename);
+        const buffer = fs.readFileSync(filePath);
+        reply.header('Content-Type', 'application/gzip');
+        reply.header('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+        return reply.send(buffer);
+      } catch (err: any) {
+        return reply.status(404).send({ error: err.message || 'Fichier introuvable' });
+      }
+    });
+
+    adminRoutes.post('/api/settings/backups/:filename/restore', async (request: FastifyRequest, reply: FastifyReply) => {
+      const { filename } = request.params as { filename: string };
+      try {
+        const result = await backupService.restoreBackup(filename, request.user?.userId);
+        return reply.send({
+          success: true,
+          message: `Sauvegarde ${filename} restaurée avec succès.`,
+          ...result,
+        });
+      } catch (err: any) {
+        return reply.status(400).send({ error: err.message || 'Échec de la restauration' });
+      }
+    });
+
+    adminRoutes.delete('/api/settings/backups/:filename', async (request: FastifyRequest, reply: FastifyReply) => {
+      const { filename } = request.params as { filename: string };
+      const result = backupService.deleteBackup(filename);
+      return reply.send(result);
+    });
+
+    adminRoutes.post('/api/settings/database/prune', async (request: FastifyRequest, reply: FastifyReply) => {
+      const body = (request.body as any) || {};
+      const result = await backupService.pruneDatabase(
+        {
+          auditLogDays: body.auditLogDays ? Number(body.auditLogDays) : 90,
+          cancelledFollowUpDays: body.cancelledFollowUpDays ? Number(body.cancelledFollowUpDays) : 60,
+          archiveColdMessagesDays: body.archiveColdMessagesDays ? Number(body.archiveColdMessagesDays) : null,
+        },
+        request.user?.userId
+      );
+      return reply.send({
+        success: true,
+        message: 'Maintenance et nettoyage de la base effectués avec sauvegarde préalable.',
+        ...result,
       });
     });
   });

@@ -61,6 +61,13 @@ export const Layout: React.FC = () => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
 
+  // Auto-fermeture de la bannière toast de tâche après 6 secondes pour ne jamais rester bloquée à l'écran
+  useEffect(() => {
+    if (!taskToast) return;
+    const timer = setTimeout(() => setTaskToast(null), 6000);
+    return () => clearTimeout(timer);
+  }, [taskToast]);
+
   // Vérifier le statut WhatsApp
   const checkWhatsApp = async () => {
     try {

@@ -264,7 +264,8 @@ export class ClosingService {
         where: { id: leadId },
         include: { assignedAgent: true },
       });
-      if (!lead || lead.isClient) {
+      // Le processus de dispatch automatique vers un closer ne démarre qu'à partir de 30/100 de qualification
+      if (!lead || lead.isClient || (lead.qualificationScore || 0) < 30) {
         return lead?.assignedAgentId || null;
       }
 
@@ -377,10 +378,14 @@ export class ClosingService {
       return { assignedCount: 0, closersCount: 0 };
     }
 
+    // Ne dispatcher que les prospects ayant atteint le seuil de qualification >= 30/100
     const unassignedLeads = await prisma.lead.findMany({
-      where: { assignedAgentId: null },
+      where: {
+        assignedAgentId: null,
+        qualificationScore: { gte: 30 },
+      },
       orderBy: { createdAt: 'asc' },
-      select: { id: true, isB2B: true, customerType: true, recommendedOffer: true, campaign: true },
+      select: { id: true, isB2B: true, customerType: true, recommendedOffer: true, campaign: true, qualificationScore: true },
     });
 
     if (unassignedLeads.length === 0) {
@@ -970,12 +975,20 @@ export class ClosingService {
 
   public async ensureInitialCloserTask(leadId: string, closerId: string) {
     const lead = await prisma.lead.findUnique({ where: { id: leadId } });
-    if (!lead || lead.isClient) return null;
+    // Aucune tâche d'appel automatique tant que le prospect n'a pas atteint au moins 30/100 de qualification
+    if (!lead || lead.isClient || (lead.qualificationScore || 0) < 30 || (lead.callsCount || 0) > 0) {
+      return null;
+    }
 
-    const existingTodo = await prisma.closerTask.findFirst({
-      where: { leadId, status: 'TODO' },
+    // Ne jamais recréer une tâche de 1er appel si une tâche FIRST_CALL a déjà existé sur ce prospect
+    // ou s'il a déjà une tâche en attente (TODO)
+    const existingTask = await prisma.closerTask.findFirst({
+      where: {
+        leadId,
+        OR: [{ type: 'FIRST_CALL' }, { status: 'TODO' }],
+      },
     });
-    if (existingTodo) return existingTodo;
+    if (existingTask) return existingTask;
 
     const leadName = [lead.firstName, lead.lastName].filter(Boolean).join(' ') || lead.realPhone || lead.phone;
     const dueAt = new Date(Date.now() + 2 * 3600_000); // À appeler sous 2h

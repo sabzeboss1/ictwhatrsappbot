@@ -38,6 +38,9 @@ import {
   BadgeCheck,
   Shuffle,
   Edit2,
+  Database,
+  Download,
+  HardDrive,
 } from 'lucide-react';
 import { api } from '../lib/api';
 
@@ -244,6 +247,162 @@ export const Settings: React.FC = () => {
     },
     refetchInterval: 30000,
   });
+
+  // Sauvegardes & Santé Base de Données
+  const [backupActionMsg, setBackupActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [pruningDb, setPruningDb] = useState(false);
+  const [archiveColdDays, setArchiveColdDays] = useState<string>('');
+
+  const { data: backupsData, refetch: refetchBackups } = useQuery({
+    queryKey: ['settings-backups'],
+    queryFn: async () => {
+      const res = await api.get('/api/settings/backups');
+      return res.data as {
+        stats: {
+          database: {
+            sizeBytes: number;
+            sizeFormatted: string;
+            leadsCount: number;
+            clientsCount: number;
+            coldLeadsCount: number;
+            qualifiedLeadsCount: number;
+            messagesCount: number;
+            callLogsCount: number;
+            tasksCount: number;
+            followUpsCount: number;
+            auditLogsCount: number;
+          };
+          backups: {
+            count: number;
+            totalSizeFormatted: string;
+            lastBackup: any | null;
+            retentionPolicy: string;
+          };
+        };
+        backups: Array<{
+          filename: string;
+          createdAt: string;
+          trigger: 'auto' | 'manual' | 'pre_prune';
+          sizeFormatted: string;
+          counts: {
+            leads: number;
+            clients: number;
+            messages: number;
+            callLogs: number;
+            tasks: number;
+          };
+        }>;
+      };
+    },
+    refetchInterval: 30000,
+  });
+
+  const handleCreateBackupNow = async () => {
+    setCreatingBackup(true);
+    setBackupActionMsg(null);
+    try {
+      const res = await api.post('/api/settings/backups');
+      setBackupActionMsg({
+        type: 'success',
+        text: `✓ ${res.data?.message || 'Sauvegarde créée avec succès.'}`,
+      });
+      refetchBackups();
+    } catch (err: any) {
+      setBackupActionMsg({
+        type: 'error',
+        text: err.response?.data?.error || 'Erreur lors de la création de la sauvegarde.',
+      });
+    } finally {
+      setCreatingBackup(false);
+    }
+  };
+
+  const handleDownloadBackup = async (filename: string) => {
+    try {
+      const res = await api.get(`/api/settings/backups/${encodeURIComponent(filename)}/download`, {
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      setBackupActionMsg({
+        type: 'error',
+        text: 'Impossible de télécharger ce fichier de sauvegarde.',
+      });
+    }
+  };
+
+  const handleRestoreBackup = async (filename: string) => {
+    if (
+      !window.confirm(
+        `Restaurer la sauvegarde "${filename}" ?\nLes prospects, clients, messages et tâches manquants seront réinjectés sans écraser les nouvelles données.`
+      )
+    ) {
+      return;
+    }
+    setBackupActionMsg(null);
+    try {
+      const res = await api.post(`/api/settings/backups/${encodeURIComponent(filename)}/restore`);
+      setBackupActionMsg({
+        type: 'success',
+        text: `✓ ${res.data?.message || 'Sauvegarde restaurée avec succès.'}`,
+      });
+      refetchBackups();
+    } catch (err: any) {
+      setBackupActionMsg({
+        type: 'error',
+        text: err.response?.data?.error || 'Erreur lors de la restauration.',
+      });
+    }
+  };
+
+  const handleDeleteBackup = async (filename: string) => {
+    if (!window.confirm(`Supprimer définitivement l'archive "${filename}" ?`)) return;
+    try {
+      await api.delete(`/api/settings/backups/${encodeURIComponent(filename)}`);
+      refetchBackups();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePruneDatabase = async () => {
+    if (
+      !window.confirm(
+        'Lancer la maintenance de la base ? Une sauvegarde complète de sécurité sera créée automatiquement juste avant le nettoyage.'
+      )
+    ) {
+      return;
+    }
+    setPruningDb(true);
+    setBackupActionMsg(null);
+    try {
+      const res = await api.post('/api/settings/database/prune', {
+        auditLogDays: 90,
+        cancelledFollowUpDays: 60,
+        archiveColdMessagesDays: archiveColdDays ? Number(archiveColdDays) : null,
+      });
+      setBackupActionMsg({
+        type: 'success',
+        text: `✓ Maintenance terminée (Sauvegarde préalable créée) : ${res.data?.deletedAuditLogs || 0} logs d'audit purgés, ${res.data?.deletedFollowUps || 0} vieilles relances purgées, ${res.data?.deletedColdMessages || 0} vieux messages froids compactés.`,
+      });
+      refetchBackups();
+    } catch (err: any) {
+      setBackupActionMsg({
+        type: 'error',
+        text: err.response?.data?.error || 'Erreur lors de la maintenance de la base.',
+      });
+    } finally {
+      setPruningDb(false);
+    }
+  };
 
   // Liste des templates de prompt
   const { data: promptTemplates, isLoading: loadingPrompts } = useQuery({
@@ -2313,6 +2472,241 @@ export const Settings: React.FC = () => {
               </tbody>
             </table>
           </div>
+        </div>
+      </div>
+
+      {/* ═══════════════════════════════════════════════════════════
+          SECTION SAUVEGARDES (BACKUPS), ROTATION & SANTÉ BASE DE DONNÉES
+      ═══════════════════════════════════════════════════════════ */}
+      <div className="bg-[#111b21] border border-emerald-500/30 rounded-2xl p-6 space-y-5 shadow-lg">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex items-center space-x-3">
+            <div className="p-2.5 bg-emerald-500/15 text-emerald-400 rounded-xl border border-emerald-500/30">
+              <Database className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <span>Sauvegardes Automatiques (Backups) & Protection Haute-Volumétrie</span>
+                <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full font-extrabold">
+                  Auto 02h00 + Rotation 14j
+                </span>
+              </h2>
+              <p className="text-xs text-slate-400">
+                Sauvegarde quotidienne compressée (.json.gz), téléchargement hors-serveur sur PC, restauration 1-clic et nettoyage anti-saturation.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={creatingBackup}
+              onClick={handleCreateBackupNow}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center gap-2 transition-colors shadow-lg shadow-emerald-950/50"
+            >
+              <Save className="w-4 h-4" />
+              <span>{creatingBackup ? 'Sauvegarde en cours...' : 'Sauvegarder maintenant'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={pruningDb}
+              onClick={handlePruneDatabase}
+              className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center gap-1.5 transition-colors"
+              title="Crée une sauvegarde de sécurité puis purge les vieux logs techniques (>90j)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${pruningDb ? 'animate-spin' : ''}`} />
+              <span>{pruningDb ? 'Optimisation...' : 'Optimiser & Purger le bruit'}</span>
+            </button>
+          </div>
+        </div>
+
+        {backupActionMsg && (
+          <div
+            className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between ${
+              backupActionMsg.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+            }`}
+          >
+            <span>{backupActionMsg.text}</span>
+            <button onClick={() => setBackupActionMsg(null)} className="text-slate-400 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Jauge de volumétrie Base de données */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+            <div className="text-slate-400 text-[11px] flex items-center gap-1">
+              <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Poids Base SQL</span>
+            </div>
+            <div className="text-lg font-black text-white mt-1">
+              {backupsData?.stats?.database?.sizeFormatted || '...'}
+            </div>
+            <div className="text-[10px] text-emerald-400 mt-0.5">Index haute-volumétrie actifs</div>
+          </div>
+
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+            <div className="text-slate-400 text-[11px]">Total Prospects</div>
+            <div className="text-lg font-black text-white mt-1">
+              {(backupsData?.stats?.database?.leadsCount ?? 0).toLocaleString('fr-FR')}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              dont <strong className="text-emerald-400">{backupsData?.stats?.database?.qualifiedLeadsCount ?? 0}</strong> qualifiés (≥30%)
+            </div>
+          </div>
+
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+            <div className="text-slate-400 text-[11px]">Clients Convertis</div>
+            <div className="text-lg font-black text-emerald-400 mt-1">
+              {(backupsData?.stats?.database?.clientsCount ?? 0).toLocaleString('fr-FR')}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Jamais purgés (protégés)</div>
+          </div>
+
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+            <div className="text-slate-400 text-[11px]">Messages WhatsApp</div>
+            <div className="text-lg font-black text-indigo-300 mt-1">
+              {(backupsData?.stats?.database?.messagesCount ?? 0).toLocaleString('fr-FR')}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              {backupsData?.stats?.database?.coldLeadsCount ?? 0} prospects froids (&lt;30%)
+            </div>
+          </div>
+
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+            <div className="text-slate-400 text-[11px]">Appels & Tâches</div>
+            <div className="text-lg font-black text-amber-300 mt-1">
+              {((backupsData?.stats?.database?.callLogsCount ?? 0) + (backupsData?.stats?.database?.tasksCount ?? 0)).toLocaleString('fr-FR')}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              {backupsData?.stats?.database?.callLogsCount ?? 0} appels / {backupsData?.stats?.database?.tasksCount ?? 0} tâches
+            </div>
+          </div>
+
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+            <div className="text-slate-400 text-[11px]">Archives Disque</div>
+            <div className="text-lg font-black text-purple-300 mt-1">
+              {backupsData?.stats?.backups?.count ?? 0} fichier(s)
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              Total : {backupsData?.stats?.backups?.totalSizeFormatted || '0 Ko'}
+            </div>
+          </div>
+        </div>
+
+        {/* Option de dégraissage des messages de vieux prospects froids */}
+        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs">
+          <div>
+            <span className="font-bold text-slate-200">Option anti-explosion des messages froids :</span>{' '}
+            <span className="text-slate-400">
+              Lors d'une optimisation, vous pouvez aussi purger les anciens messages bruts des prospects restés froids (&lt;30/100, non-clients) tout en gardant leur fiche prospect intacte.
+            </span>
+          </div>
+          <select
+            value={archiveColdDays}
+            onChange={(e) => setArchiveColdDays(e.target.value)}
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-semibold shrink-0"
+          >
+            <option value="">Conserver tous les messages froids</option>
+            <option value="90">Purger messages froids inactifs &gt; 90 jours</option>
+            <option value="60">Purger messages froids inactifs &gt; 60 jours</option>
+            <option value="30">Purger messages froids inactifs &gt; 30 jours</option>
+          </select>
+        </div>
+
+        {/* Liste des sauvegardes disponibles */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px]">
+                <th className="py-2.5 px-3">Archive (.json.gz)</th>
+                <th className="py-2.5 px-3">Date & Heure</th>
+                <th className="py-2.5 px-3">Type</th>
+                <th className="py-2.5 px-3">Contenu sauvegardé</th>
+                <th className="py-2.5 px-3">Taille compressée</th>
+                <th className="py-2.5 px-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60">
+              {(!backupsData?.backups || backupsData.backups.length === 0) ? (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-slate-400">
+                    Aucune sauvegarde disponible pour le moment. Cliquez sur "Sauvegarder maintenant" pour créer la première archive.
+                  </td>
+                </tr>
+              ) : (
+                backupsData.backups.map((b) => (
+                  <tr key={b.filename} className="hover:bg-slate-900/40">
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-emerald-300 font-semibold">
+                      {b.filename}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-200">
+                      {new Date(b.createdAt).toLocaleString('fr-FR', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                          b.trigger === 'auto'
+                            ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                            : b.trigger === 'pre_prune'
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        }`}
+                      >
+                        {b.trigger === 'auto'
+                          ? 'Auto (02h00)'
+                          : b.trigger === 'pre_prune'
+                            ? 'Sécurité pré-purge'
+                            : 'Manuel Admin'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-300">
+                      <span className="font-bold text-white">{b.counts?.leads ?? 0}</span> prospects ({b.counts?.clients ?? 0} clients) •{' '}
+                      <span className="text-indigo-300">{b.counts?.messages ?? 0}</span> msg •{' '}
+                      <span className="text-amber-300">{b.counts?.callLogs ?? 0}</span> appels
+                    </td>
+                    <td className="py-2.5 px-3 font-bold text-slate-200">{b.sizeFormatted}</td>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadBackup(b.filename)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-bold flex items-center gap-1"
+                          title="Télécharger cette sauvegarde sur votre ordinateur"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>PC</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreBackup(b.filename)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold"
+                          title="Restaurer les données de cette sauvegarde"
+                        >
+                          Restaurer
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBackup(b.filename)}
+                          className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30"
+                          title="Supprimer cette archive"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 

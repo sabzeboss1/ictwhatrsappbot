@@ -24,6 +24,7 @@ import { catalogService } from './modules/catalog/catalog.service.js';
 import { followUpsRoutes } from './modules/followups/followups.controller.js';
 import { followUpsService } from './modules/followups/followups.service.js';
 import { closingService } from './modules/leads/closing.service.js';
+import { backupService } from './modules/settings/backup.service.js';
 import { hashPassword } from './plugins/auth.js';
 
 const fastify = Fastify({
@@ -95,6 +96,9 @@ async function bootstrap() {
     setInterval(() => {
       closingService.checkDueTasksAndNotify().catch(() => undefined);
     }, 60_000);
+
+    // Planificateur de sauvegardes automatiques quotidiennes (02h00 + rotation 14 jours + archive mensuelle)
+    backupService.startAutoBackupScheduler();
 
     // Initialisation des catalogues et brochures PDF
     catalogService.ensureDefaultCatalogsExist();
@@ -221,6 +225,40 @@ async function bootstrap() {
           nextStep: 'Nurturing',
         },
       });
+
+      // Nettoyer les tâches "1er appel" et attributions closer créées prématurément sur les prospects froids (< 30/100)
+      const deletedPrematureTasks = await prisma.closerTask.deleteMany({
+        where: {
+          type: 'FIRST_CALL',
+          status: 'TODO',
+          lead: {
+            qualificationScore: { lt: 30 },
+            isClient: false,
+          },
+        },
+      });
+      if (deletedPrematureTasks.count > 0) {
+        console.log(
+          `✓ [Startup] ${deletedPrematureTasks.count} tâche(s) d'appel prématurée(s) (< 30/100) supprimée(s).`
+        );
+      }
+
+      const unassignedPrematureLeads = await prisma.lead.updateMany({
+        where: {
+          qualificationScore: { lt: 30 },
+          isClient: false,
+          callsCount: 0,
+          assignedAgentId: { not: null },
+        },
+        data: {
+          assignedAgentId: null,
+        },
+      });
+      if (unassignedPrematureLeads.count > 0) {
+        console.log(
+          `✓ [Startup] ${unassignedPrematureLeads.count} prospect(s) froid(s) (< 30/100) retiré(s) du dispatch closer en attendant leur qualification.`
+        );
+      }
 
       // 11. Provisionnement automatique des comptes Admin Direction et des 4 Closers officiels ICT
       const officialAdmins = [

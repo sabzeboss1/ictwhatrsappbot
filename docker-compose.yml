@@ -99,6 +99,7 @@ services:
       SESSION_TTL_MINUTES: ${SESSION_TTL_MINUTES:-120}
     volumes:
       - catalogues_data:/app/public/catalogues
+      - backups_data:/app/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -138,4 +139,5 @@ volumes:
   caddy_data:
   caddy_config:
   catalogues_data:
+  backups_data:
 
