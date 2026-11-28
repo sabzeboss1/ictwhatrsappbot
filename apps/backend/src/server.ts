@@ -222,7 +222,42 @@ async function bootstrap() {
         },
       });
 
-      // 11. Provisionnement automatique des 4 Closers officiels ICT (3 B2C à tour de rôle + 1 B2B dédié)
+      // 11. Provisionnement automatique des comptes Admin Direction et des 4 Closers officiels ICT
+      const officialAdmins = [
+        {
+          name: 'Directeur ICT (Admin)',
+          email: 'admin@ict.cm',
+          defaultPass: 'Admin123!',
+        },
+        {
+          name: 'Direction Générale ICT',
+          email: 'direction@ict.cm',
+          defaultPass: 'Direction2026!',
+        },
+      ];
+
+      for (const a of officialAdmins) {
+        const existingAdmin = await prisma.user.findUnique({ where: { email: a.email } });
+        if (!existingAdmin) {
+          const passwordHash = await hashPassword(a.defaultPass);
+          await prisma.user.create({
+            data: {
+              email: a.email,
+              name: a.name,
+              passwordHash,
+              role: 'admin',
+              isActive: true,
+            },
+          });
+          console.log(`✓ [Startup] Compte Admin Direction créé : ${a.name} (${a.email})`);
+        } else if (existingAdmin.role !== 'admin') {
+          await prisma.user.update({
+            where: { id: existingAdmin.id },
+            data: { role: 'admin' },
+          });
+        }
+      }
+
       const officialClosers = [
         {
           name: 'Laila SOUMOU',
