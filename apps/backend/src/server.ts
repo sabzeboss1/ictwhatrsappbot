@@ -24,6 +24,7 @@ import { catalogService } from './modules/catalog/catalog.service.js';
 import { followUpsRoutes } from './modules/followups/followups.controller.js';
 import { followUpsService } from './modules/followups/followups.service.js';
 import { closingService } from './modules/leads/closing.service.js';
+import { hashPassword } from './plugins/auth.js';
 
 const fastify = Fastify({
   bodyLimit: 35 * 1024 * 1024, // 35 Mo pour l'import de documents PDF de catalogues
@@ -220,6 +221,69 @@ async function bootstrap() {
           nextStep: 'Nurturing',
         },
       });
+
+      // 11. Provisionnement automatique des 4 Closers officiels ICT (3 B2C à tour de rôle + 1 B2B dédié)
+      const officialClosers = [
+        {
+          name: 'Laila SOUMOU',
+          email: 'laila@ict.cm',
+          defaultPass: 'Laila2026!',
+          closerSegment: 'GENERAL',
+          specialtyOffers: [] as string[],
+        },
+        {
+          name: 'AMSA DJOUHONG',
+          email: 'amsa@ict.cm',
+          defaultPass: 'Amsa2026!',
+          closerSegment: 'GENERAL',
+          specialtyOffers: [] as string[],
+        },
+        {
+          name: 'CARELLE',
+          email: 'carelle@ict.cm',
+          defaultPass: 'Carelle2026!',
+          closerSegment: 'GENERAL',
+          specialtyOffers: [] as string[],
+        },
+        {
+          name: 'Patrick',
+          email: 'patrick@ict.cm',
+          defaultPass: 'Patrick2026!',
+          closerSegment: 'B2B_ONLY',
+          specialtyOffers: ['B2B', 'Inside Team Building', 'Inside School', 'Sourcing Turquie'],
+        },
+      ];
+
+      for (const c of officialClosers) {
+        const existingCloser = await prisma.user.findUnique({ where: { email: c.email } });
+        if (!existingCloser) {
+          const passwordHash = await hashPassword(c.defaultPass);
+          await prisma.user.create({
+            data: {
+              email: c.email,
+              name: c.name,
+              passwordHash,
+              role: 'agent',
+              isActive: true,
+              closerSegment: c.closerSegment,
+              specialtyOffers: c.specialtyOffers,
+            },
+          });
+          console.log(`✓ [Startup] Session Closer créée : ${c.name} (${c.email}) — Segment: ${c.closerSegment}`);
+        } else {
+          // Mettre à jour le segment B2B / B2C si nécessaire sans écraser un mot de passe déjà personnalisé
+          await prisma.user.update({
+            where: { id: existingCloser.id },
+            data: {
+              name: c.name,
+              closerSegment: c.closerSegment,
+              ...(c.closerSegment === 'B2B_ONLY' && (!existingCloser.specialtyOffers || existingCloser.specialtyOffers.length === 0)
+                ? { specialtyOffers: c.specialtyOffers }
+                : {}),
+            },
+          });
+        }
+      }
     } catch {
       // Ignorer si la table n'est pas encore prête
     }
