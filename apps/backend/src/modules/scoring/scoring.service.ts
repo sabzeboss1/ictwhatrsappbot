@@ -48,9 +48,9 @@ export function computeScore(item: LeadQualificationOutput): ScoreResult {
   score = Math.min(score, 100);
 
   let leadStatus: string;
-  if (score <= 30) leadStatus = 'Prospect froid';
+  if (score < 30) leadStatus = 'Prospect froid';
   else if (score <= 60) leadStatus = 'Prospect tiede';
-  else if (score <= 80) leadStatus = 'Prospect qualifie';
+  else if (score < 80) leadStatus = 'Prospect qualifie';
   else leadStatus = 'Opportunite chaude';
 
   let nextStep = 'Nurturing';
@@ -60,7 +60,7 @@ export function computeScore(item: LeadQualificationOutput): ScoreResult {
     nextStep = 'Paiement';
   } else if (item.product_identified && score >= 61) {
     nextStep = 'Landing Page';
-  } else if (score >= 31) {
+  } else if (score >= 30) {
     nextStep = 'Continuer qualification';
   }
 

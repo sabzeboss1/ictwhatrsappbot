@@ -715,9 +715,9 @@ export const Leads: React.FC = () => {
             <option value="">Tous les statuts</option>
             <option value="Client converti">✓ Client converti (Payé)</option>
             <option value="Opportunite chaude">Opportunité chaude (≥ 80)</option>
-            <option value="Prospect qualifie">Prospect qualifié (61-80)</option>
-            <option value="Prospect tiede">Prospect tiède (31-60)</option>
-            <option value="Prospect froid">Prospect froid (≤ 30)</option>
+            <option value="Prospect qualifie">Prospect qualifié (61-79)</option>
+            <option value="Prospect tiede">Prospect tiède (30-60)</option>
+            <option value="Prospect froid">Prospect froid (&lt; 30)</option>
           </select>
 
           <select

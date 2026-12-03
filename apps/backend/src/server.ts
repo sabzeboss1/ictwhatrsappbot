@@ -260,6 +260,43 @@ async function bootstrap() {
         );
       }
 
+      // Aligner les prospects déjà en base à 30/100 (Prospect tiede: 30-60) et à 80/100 (Opportunite chaude: >= 80)
+      const fixedWarmAt30 = await prisma.lead.updateMany({
+        where: {
+          qualificationScore: { gte: 30, lte: 60 },
+          leadStatus: 'Prospect froid',
+          isClient: false,
+        },
+        data: {
+          leadStatus: 'Prospect tiede',
+        },
+      });
+      if (fixedWarmAt30.count > 0) {
+        console.log(
+          `✓ [Startup] ${fixedWarmAt30.count} prospect(s) à 30-60/100 passé(s) de "Prospect froid" à "Prospect tiede".`
+        );
+      }
+      await prisma.lead.updateMany({
+        where: {
+          qualificationScore: { gte: 30, lte: 60 },
+          nextStep: 'Nurturing',
+          isClient: false,
+        },
+        data: {
+          nextStep: 'Continuer qualification',
+        },
+      });
+      await prisma.lead.updateMany({
+        where: {
+          qualificationScore: { gte: 80 },
+          leadStatus: 'Prospect qualifie',
+          isClient: false,
+        },
+        data: {
+          leadStatus: 'Opportunite chaude',
+        },
+      });
+
       // 11. Provisionnement automatique des comptes Admin Direction et des 4 Closers officiels ICT
       const officialAdmins = [
         {

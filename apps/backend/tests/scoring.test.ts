@@ -124,7 +124,7 @@ describe('Scoring and Routing Engine (n8n Port)', () => {
     // Score = 5 + 5 + 0 + 10 + 10 = 30
     const result = computeScore(input);
     expect(result.score).toBe(30);
-    expect(result.leadStatus).toBe('Prospect froid');
+    expect(result.leadStatus).toBe('Prospect tiede');
     expect(result.nextStep).toBe('Conseiller humain'); // VIP flag triggers human
   });
 
@@ -226,7 +226,7 @@ describe('Scoring and Routing Engine (n8n Port)', () => {
     expect(result.leadStatus).toBe('Opportunite chaude');
   });
 
-  it('Cas 10: Score de 31 a 60 sans critere special - Continuer qualification', () => {
+  it('Cas 10: Score de 30 a 60 sans critere special - Continuer qualification', () => {
     const input: LeadQualificationOutput = {
       whatsapp_message: 'Je me renseigne pour un groupe d amis',
       conversation_stage: 'DISCOVERY',
@@ -247,6 +247,31 @@ describe('Scoring and Routing Engine (n8n Port)', () => {
     // Score = 15 + 10 + 0 + 15 + 5 = 45
     const result = computeScore(input);
     expect(result.score).toBe(45);
+    expect(result.leadStatus).toBe('Prospect tiede');
+    expect(result.nextStep).toBe('Continuer qualification');
+  });
+
+  it('Cas 11: Seuil exact 30/100 est bien Prospect tiede (30-60) et Continuer qualification', () => {
+    const input: LeadQualificationOutput = {
+      whatsapp_message: 'Je suis interesse pour 2 personnes',
+      conversation_stage: 'DISCOVERY',
+      intent: 'Information',
+      customer_type: 'Particulier', // 5
+      participants_count: 2, // 5
+      preferred_date: null,
+      purchase_intent: 'interesse', // 10
+      interaction_level: 'dialogue_actif', // 10
+      product_identified: true,
+      availability_confirmed: false,
+      product_standard: false,
+      custom_request: false,
+      is_b2b: false,
+      is_vip: false,
+      objections: [],
+    };
+    // Score = 5 + 5 + 0 + 10 + 10 = 30
+    const result = computeScore(input);
+    expect(result.score).toBe(30);
     expect(result.leadStatus).toBe('Prospect tiede');
     expect(result.nextStep).toBe('Continuer qualification');
   });

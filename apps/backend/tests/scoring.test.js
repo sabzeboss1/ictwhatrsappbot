@@ -118,7 +118,7 @@ describe('Scoring and Routing Engine (n8n Port)', () => {
         // Score = 5 + 5 + 0 + 10 + 10 = 30
         const result = computeScore(input);
         expect(result.score).toBe(30);
-        expect(result.leadStatus).toBe('Prospect froid');
+        expect(result.leadStatus).toBe('Prospect tiede');
         expect(result.nextStep).toBe('Conseiller humain'); // VIP flag triggers human
     });
     it('Cas 6: Demande sur-mesure (custom_request) - Route vers Conseiller humain', () => {
